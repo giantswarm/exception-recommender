@@ -16,7 +16,20 @@ spec:
     singular: policyexception
   scope: Namespaced
   versions:
-  - name: v1alpha1
+  - additionalPrinterColumns:
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="PoliciesResolved")].status
+      name: Policies
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
     schema:
       openAPIV3Schema:
         description: PolicyException is the Schema for the policyexceptions API
@@ -55,6 +68,15 @@ spec:
                   properties:
                     kind:
                       type: string
+                    nameMatch:
+                      default: Prefix
+                      description: |-
+                        NameMatch says how Names are matched: Prefix (default) or Exact. An empty value means
+                        Prefix. Only PolicyException uses it; PolicyManifest and AutomatedException ignore it.
+                      enum:
+                      - Exact
+                      - Prefix
+                      type: string
                     names:
                       items:
                         type: string
@@ -75,6 +97,134 @@ spec:
             - policies
             - targets
             type: object
+          status:
+            description: |-
+              PolicyExceptionStatus defines the observed state of PolicyException. kyverno-policy-operator
+              writes it, except the Migrated condition, which exception-recommender writes. Both write with
+              server-side apply under their own field manager and send only the fields they own.
+            properties:
+              conditions:
+                description: |-
+                  Conditions are Ready, PoliciesResolved, TargetsTranslated and, for PolicyExceptions created
+                  by exception-recommender, Migrated.
+                items:
+                  description: "Condition contains details for one aspect of the current
+                    state of this API Resource.\n---\nThis struct is intended for
+                    direct use as an array at the field path .status.conditions.  For
+                    example,\n\n\n\ttype FooStatus struct{\n\t    // Represents the
+                    observations of a foo's current state.\n\t    // Known .status.conditions.type
+                    are: \"Available\", \"Progressing\", and \"Degraded\"\n\t    //
+                    +patchMergeKey=type\n\t    // +patchStrategy=merge\n\t    // +listType=map\n\t
+                    \   // +listMapKey=type\n\t    // +k8s:alpha(since: \"1.37\")=+k8s:optional\n\t
+                    \   // +k8s:alpha(since: \"1.37\")=+k8s:listType=map\n\t    //
+                    +k8s:alpha(since: \"1.37\")=+k8s:listMapKey=type\n\t    Conditions
+                    []metav1.Condition `json:\"conditions,omitempty\" patchStrategy:\"merge\"
+                    patchMergeKey:\"type\" protobuf:\"bytes,1,rep,name=conditions\"`\n\n\n\t
+                    \   // other fields\n\t}"
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: |-
+                        type of condition in CamelCase or in foo.example.com/CamelCase.
+                        ---
+                        Many .condition.type values are consistent across resources like Available, but because arbitrary conditions can be
+                        useful (see .node.status.conditions), the ability to deconflict is important.
+                        The regex it matches is (dns1123SubdomainFmt/)?(qualifiedNameFmt)
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              generatedExceptions:
+                description: GeneratedExceptions are the Kyverno PolicyExceptions
+                  written for this PolicyException.
+                items:
+                  description: GeneratedException references a Kyverno PolicyException
+                    generated for a PolicyException.
+                  properties:
+                    apiVersion:
+                      description: APIVersion is policies.kyverno.io/v1 or kyverno.io/v2.
+                      type: string
+                    name:
+                      type: string
+                    namespace:
+                      type: string
+                  required:
+                  - apiVersion
+                  - name
+                  - namespace
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
+              observedGeneration:
+                description: ObservedGeneration is the metadata.generation the status
+                  was computed for.
+                format: int64
+                type: integer
+              unresolvedPolicies:
+                description: |-
+                  UnresolvedPolicies are listed policies that match no CEL policy: those that match only a
+                  legacy ClusterPolicy and those that match no policy at all.
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+              unsupportedTargetKinds:
+                description: UnsupportedTargetKinds are target kinds left out of the
+                  CEL exception, such as "Pod/exec".
+                items:
+                  type: string
+                type: array
+                x-kubernetes-list-type: atomic
+            type: object
         type: object
     served: true
     storage: true
+    subresources:
+      status: {}
