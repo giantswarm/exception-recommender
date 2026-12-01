@@ -1,0 +1,7 @@
+# Values for the app-test-suite runs on a bare kind cluster.
+recommender:
+  # The functional tests exercise the PolicyReport to AutomatedException flow.
+  enableAutomatedExceptions: true
+migrationBridges:
+  # Kind has no Kyverno CRDs and no policy-exceptions namespace at install time.
+  enabled: false

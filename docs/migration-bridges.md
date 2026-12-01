@@ -120,24 +120,24 @@ Metrics, exported only while bridges run (the chart adds a PodMonitor when the c
 
 ## Upgrading to Kyverno 1.20
 
-Kyverno 1.20 removes every `kyverno.io/v2` PolicyException, bridged or not. Upgrade a cluster only
-once no `kyverno.io/v2` PolicyException without the
-`app.kubernetes.io/managed-by: kyverno-policy-operator` label remains, that is, once this prints
-`No resources found`:
+Kyverno 1.20 removes every `kyverno.io/v2` PolicyException. Bridges are Giant Swarm
+PolicyExceptions, so they stay, and so do the CEL exceptions kyverno-policy-operator writes for them.
+A cluster is ready for 1.20 when every source is either:
 
-```sh
-kubectl get policyexceptions.kyverno.io -A \
-  -l 'app.kubernetes.io/managed-by!=kyverno-policy-operator'
+- `migrated`: it has a bridge that exempts exactly what it does (or, with reason `background_scan`,
+  the same at admission), or
+- `skipped`: it is Giant Swarm-owned and ships its own CEL exception.
+
+Every other state needs a person: `lossy`, `unsupported`, `pending` and `collision` sources have no
+bridge, and `drifted` ones have a bridge that no longer matches. Replace each of them with a Giant
+Swarm PolicyException of your own.
+
+The gate, as a PromQL query that must return `0`:
+
+```promql
+sum(exception_recommender_legacy_policyexceptions{state!~"migrated|skipped"})
 ```
 
-`!=` also matches exceptions without the label, so this lists every source, including ones managed by
-Helm or Argo CD; `-l '!app.kubernetes.io/managed-by'` would miss those. A bridge does not make a
-source done, and a missing bridge does not either: `lossy` and `unsupported` sources never get one,
-and they disappear at 1.20 too. The `Migrated` condition and the `policy.giantswarm.io/migration`
-label show which bridges match their source exactly. Replace each source with a Giant Swarm
-PolicyException of your own before deleting it, since deleting a source also removes its bridge.
-
-`exception_recommender_legacy_policyexceptions{state}` summed over all states is the ongoing signal,
-and it reaches `0` once no source remains. It is only valid while bridges are enabled and ER is
-running: when bridges are off or skipped at startup, or the list fails, the series is absent, not `0`.
-A source that fails to evaluate is not counted, so the kubectl check above is authoritative.
+ER reports every state, including zeros, so an empty result is not a pass: it means ER is not
+running, bridges are off, or listing the sources failed. A source that fails to evaluate is not
+counted, so also check the ER logs for evaluation errors before upgrading.
