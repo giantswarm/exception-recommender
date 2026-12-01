@@ -38,6 +38,7 @@ func TestMigrationCollector(t *testing.T) {
 # TYPE exception_recommender_legacy_policyexceptions gauge
 exception_recommender_legacy_policyexceptions{state="collision"} 0
 exception_recommender_legacy_policyexceptions{state="drifted"} 1
+exception_recommender_legacy_policyexceptions{state="error"} 0
 exception_recommender_legacy_policyexceptions{state="lossy"} 1
 exception_recommender_legacy_policyexceptions{state="migrated"} 2
 exception_recommender_legacy_policyexceptions{state="pending"} 1
@@ -75,7 +76,8 @@ func TestMigrationCollectorListFails(t *testing.T) {
 	assert.Zero(t, n, "metrics collected after a failed list")
 }
 
-func TestMigrationCollectorSkipsSourceThatFailsToEvaluate(t *testing.T) {
+// A source that fails to evaluate is counted as error, so the gate never passes on a failed lookup.
+func TestMigrationCollectorCountsSourceThatFailsToEvaluate(t *testing.T) {
 	// arrange
 	broken := withName(exactSource(), "broken")
 	c := newClientWith(t, testsupport.FailGetNamed(migration.BridgeName(broken), testsupport.ErrBoom),
@@ -87,6 +89,7 @@ func TestMigrationCollectorSkipsSourceThatFailsToEvaluate(t *testing.T) {
 # TYPE exception_recommender_legacy_policyexceptions gauge
 exception_recommender_legacy_policyexceptions{state="collision"} 0
 exception_recommender_legacy_policyexceptions{state="drifted"} 0
+exception_recommender_legacy_policyexceptions{state="error"} 1
 exception_recommender_legacy_policyexceptions{state="lossy"} 0
 exception_recommender_legacy_policyexceptions{state="migrated"} 1
 exception_recommender_legacy_policyexceptions{state="pending"} 0
@@ -94,6 +97,7 @@ exception_recommender_legacy_policyexceptions{state="skipped"} 0
 exception_recommender_legacy_policyexceptions{state="unsupported"} 0
 # HELP exception_recommender_policyexception_migration_info Migration state of each legacy kyverno.io PolicyException. migrated_name is empty unless the source's bridge exists.
 # TYPE exception_recommender_policyexception_migration_info gauge
+exception_recommender_policyexception_migration_info{migrated_name="",reason="lookup_failed",source_name="broken",source_namespace="giantswarm",state="error"} 1
 exception_recommender_policyexception_migration_info{migrated_name="cilium-migrated",reason="",source_name="cilium",source_namespace="giantswarm",state="migrated"} 1
 `
 

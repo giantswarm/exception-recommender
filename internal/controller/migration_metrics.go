@@ -80,8 +80,9 @@ func (c *MigrationCollector) Collect(ch chan<- prometheus.Metric) {
 		logger := c.Log.WithValues("source", migration.SourceKey(src))
 		status, err := migration.Evaluate(log.IntoContext(ctx, logger), c.Reader, c.BridgeNamespace, src)
 		if err != nil {
+			// Counted, so a source that cannot be evaluated never looks done.
 			logger.Error(err, "unable to evaluate legacy PolicyException for metrics")
-			continue
+			status = migration.Status{State: migration.StateError, Reason: ReasonLookupFailed}
 		}
 		counts[status.State]++
 		// migrated_name is set only while the source's own bridge exists. With state lossy,
