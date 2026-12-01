@@ -88,7 +88,8 @@ name `<source name>-migrated` that matches that annotation. Only such objects ar
 a copy under another name, or a gspolex that only carries the label, is left alone.
 
 Sources labelled `application.giantswarm.io/team` (any value) belong to Giant Swarm, for example
-those shipped with the kyverno-app chart. They are never bridged and report the state `skipped`.
+those shipped with the kyverno-app chart, which come with their own CEL equivalents. They are never
+bridged and report the state `skipped`; a bridge written before the label was added is deleted.
 
 ### Rule: a bridge never exempts more than its source
 
@@ -173,8 +174,8 @@ Metrics, exported only while bridges run (the chart adds a PodMonitor when the c
 - `exception_recommender_legacy_policyexceptions{state}`
 - `exception_recommender_policyexception_migration_info{source_namespace,source_name,migrated_name,state,reason}`
   (`migrated_name` is empty unless the source's own bridge exists)
-- `exception_recommender_bridges_removed_total`: bridges deleted because their source was deleted or
-  no longer covers anything they exempt
+- `exception_recommender_bridges_removed_total`: bridges deleted because their source was deleted,
+  no longer covers anything they exempt, or got the skip label
 - `exception_recommender_translation_errors_total{reason}` (`lookup_failed`, `apply_failed`,
   `delete_failed`, `status_failed`)
 - `exception_recommender_last_resync_timestamp_seconds`
