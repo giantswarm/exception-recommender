@@ -3,3 +3,7 @@ CVE-2026-114437 until=2027-01-31 # github.com/go-chi/chi/v5@v5.3.0 since=2026-10
 CVE-2026-116586 until=2027-01-31 # github.com/go-jose/go-jose/v4@v4.1.4 since=2026-10-28
 CVE-2026-116585 until=2027-01-31 # github.com/go-jose/go-jose/v4@v4.1.4 since=2026-10-28
 CVE-2021-43668 until=2027-01-31 # github.com/syndtr/goleveldb@v1.0.1-0.20220721030215-126854af5e6d since=2026-10-28
+CVE-2026-122132 until=2027-01-31 # github.com/go-chi/chi/v5@v5.3.0 since=2026-12-01
+CVE-2026-118681 until=2027-01-31 # github.com/go-chi/chi/v5@v5.3.0 since=2026-12-01
+CVE-2026-137570 until=2026-12-15 # github.com/open-policy-agent/opa@v1.17.1 since=2026-12-01
+CVE-2026-128085 until=2026-12-15 # go.opentelemetry.io/otel/sdk@v1.46.0 since=2026-12-01

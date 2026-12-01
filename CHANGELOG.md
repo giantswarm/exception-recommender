@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Migration bridges (`--enable-migration-bridges`, Helm `migrationBridges.enabled`, default `true`): write a Giant Swarm PolicyException `<name>-migrated` per legacy `kyverno.io/v2` PolicyException, never exempting more than the source; removed with the source. Adds migration metrics and a PodMonitor. The README lists the Kyverno 1.20 upgrade check. [#319](https://github.com/giantswarm/exception-recommender/pull/319)
+- Migration bridges (`--enable-migration-bridges`, Helm `migrationBridges.enabled`, default `true`): write a Giant Swarm PolicyException `<name>-migrated` per legacy `kyverno.io/v2` PolicyException, never exempting more than the source; removed with the source. Adds migration metrics and a PodMonitor. [docs/migration-bridges.md](docs/migration-bridges.md) has the Kyverno 1.20 upgrade check. [#319](https://github.com/giantswarm/exception-recommender/pull/319)
   - Each bridge gets a `Migrated` condition and a `policy.giantswarm.io/migration` label (`exact`, `lossy`, `drifted`).
   - A drifted source keeps its bridge only while it still covers it; otherwise the bridge is narrowed or deleted.
   - Sources with `spec.background: false` are bridged; those labelled `application.giantswarm.io/team` are skipped and lose any bridge.
