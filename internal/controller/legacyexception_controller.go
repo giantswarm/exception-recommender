@@ -3,16 +3,22 @@ package controller
 import (
 	"context"
 	"errors"
+	"slices"
 
 	policyAPI "github.com/giantswarm/policy-api/api/v1alpha1"
+	kyvernov1 "github.com/kyverno/kyverno/api/kyverno/v1"
 	kyvernov2 "github.com/kyverno/kyverno/api/kyverno/v2"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -64,21 +70,26 @@ func (r *LegacyExceptionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 
 	switch {
 	case status.Write:
-		return ctrl.Result{}, r.writeBridge(ctx, &src, status.Spec)
-	case (status.State == migration.StateLossy || status.State == migration.StateUnsupported) && status.OwnsBridge(&src):
-		// Keep the last good bridge rather than remove an exception that workloads may rely on.
-		logger.Info("legacy PolicyException no longer translates exactly, keeping the last bridge unchanged",
+		bridge, err := r.writeBridge(ctx, &src, status)
+		if err != nil || bridge == nil {
+			return ctrl.Result{}, err
+		}
+		return ctrl.Result{}, r.setMigratedCondition(ctx, bridge, status.Condition)
+	case status.Delete:
+		// The source no longer exempts anything its bridge exempts; keeping it would exempt more.
+		logger.Info("legacy PolicyException no longer exempts anything its bridge exempts, deleting the bridge",
 			"bridge", client.ObjectKeyFromObject(status.Bridge), "state", status.State, "reason", status.Reason)
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.deleteBridge(ctx, status.Bridge)
 	default:
 		logger.V(1).Info("nothing to write", "state", status.State, "reason", status.Reason)
 		return ctrl.Result{}, nil
 	}
 }
 
-// writeBridge creates or updates the bridge for src. It only runs when Evaluate found no object of
-// that name or one this controller wrote for src.
-func (r *LegacyExceptionReconciler) writeBridge(ctx context.Context, src *kyvernov2.PolicyException, spec policyAPI.PolicyExceptionSpec) error {
+// writeBridge creates or updates the bridge for src with the spec and migration label of status, and
+// returns it as written. It returns nil when the object is not src's bridge. It only runs when
+// Evaluate found no object of that name or one this controller wrote for src.
+func (r *LegacyExceptionReconciler) writeBridge(ctx context.Context, src *kyvernov2.PolicyException, status migration.Status) (*policyAPI.PolicyException, error) {
 	logger := log.FromContext(ctx)
 	bridge := policyAPI.PolicyException{ObjectMeta: metav1.ObjectMeta{Name: migration.BridgeName(src), Namespace: r.BridgeNamespace}}
 
@@ -91,29 +102,74 @@ func (r *LegacyExceptionReconciler) writeBridge(ctx context.Context, src *kyvern
 			bridge.Labels = map[string]string{}
 		}
 		bridge.Labels[migration.ManagedByLabel] = migration.ComponentName
+		bridge.Labels[policyAPI.MigrationLabel] = status.Label
 		if bridge.Annotations == nil {
 			bridge.Annotations = map[string]string{}
 		}
 		bridge.Annotations[migration.AnnotationMigratedFrom] = migration.SourceKey(src)
-		bridge.Spec = spec
+		bridge.Spec = status.Spec
 		return nil
 	})
 	if errors.Is(err, errNotOurBridge) {
 		// A name collision, not an API failure: the next Evaluate reports it as such.
 		logger.V(1).Info("object is not this source's bridge, leaving it alone", "bridge", client.ObjectKeyFromObject(&bridge))
-		return nil
+		return nil, nil
 	}
 	if err != nil {
 		TranslationErrors.WithLabelValues(ReasonApplyFailed).Inc()
 		logger.Error(err, "unable to write bridge", "bridge", client.ObjectKeyFromObject(&bridge))
-		return err
+		return nil, err
 	}
 	if op == controllerutil.OperationResultNone {
-		logger.V(1).Info("bridge unchanged", "bridge", client.ObjectKeyFromObject(&bridge))
-		return nil
+		logger.V(1).Info("bridge unchanged", "bridge", client.ObjectKeyFromObject(&bridge), "state", status.State, "reason", status.Reason)
+		return &bridge, nil
 	}
-	logger.Info("bridge written", "bridge", client.ObjectKeyFromObject(&bridge), "operation", op)
-	return nil
+	logger.Info("bridge written", "bridge", client.ObjectKeyFromObject(&bridge), "operation", op,
+		"state", status.State, "reason", status.Reason, "migration", status.Label)
+	return &bridge, nil
+}
+
+// setMigratedCondition sets the Migrated condition on the bridge status with server-side apply,
+// sending only that condition, so conditions of other field managers are kept. Nothing is sent when
+// the live condition already matches. A failed write never undoes the bridge: it is logged and
+// retried, and a status subresource that is not served (an old CRD) waits for the next resync.
+func (r *LegacyExceptionReconciler) setMigratedCondition(ctx context.Context, bridge *policyAPI.PolicyException, condition metav1.Condition) error {
+	logger := log.FromContext(ctx)
+	key := client.ObjectKeyFromObject(bridge)
+	condition.ObservedGeneration = bridge.Generation
+	condition.LastTransitionTime = metav1.Now()
+	if live := meta.FindStatusCondition(bridge.Status.Conditions, condition.Type); live != nil &&
+		live.Status == condition.Status && live.Reason == condition.Reason && live.Message == condition.Message {
+		if live.ObservedGeneration == condition.ObservedGeneration {
+			logger.V(1).Info("Migrated condition unchanged", "bridge", key)
+			return nil
+		}
+		condition.LastTransitionTime = live.LastTransitionTime
+	}
+
+	conditionFields, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&condition)
+	if err != nil {
+		return err
+	}
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(policyAPI.GroupVersion.WithKind("PolicyException"))
+	u.SetNamespace(bridge.Namespace)
+	u.SetName(bridge.Name)
+	u.Object["status"] = map[string]any{"conditions": []any{conditionFields}}
+	//nolint:staticcheck // SSA on the status subresource with an unstructured object, as agreed with kyverno-policy-operator.
+	err = r.Status().Patch(ctx, u, client.Apply, client.FieldOwner(migration.StatusFieldManager), client.ForceOwnership)
+	switch {
+	case err == nil:
+		logger.Info("Migrated condition set", "bridge", key, "status", condition.Status, "reason", condition.Reason)
+		return nil
+	case apierrors.IsNotFound(err):
+		logger.V(1).Info("unable to set the Migrated condition, the bridge or its status subresource is not found; retrying at the next resync", "bridge", key)
+		return nil
+	default:
+		TranslationErrors.WithLabelValues(ReasonStatusFailed).Inc()
+		logger.Error(err, "unable to set the Migrated condition", "bridge", key)
+		return err
+	}
 }
 
 // removeOrphanedBridge deletes the bridge of a source that is gone, after confirming with the API
@@ -217,27 +273,67 @@ func (r *LegacyExceptionReconciler) deleteBridge(ctx context.Context, bridge *po
 
 // bridgeToSource maps a bridge to the source named in its migrated-from annotation, so a bridge
 // edited or deleted by hand is restored, and one whose source went away while this controller was
-// down is removed at start-up.
+// down is removed at start-up. Objects that are not bridges, copies under another name included,
+// are ignored.
 func bridgeToSource(ctx context.Context, obj client.Object) []reconcile.Request {
-	if obj.GetLabels()[migration.ManagedByLabel] != migration.ComponentName {
-		return nil
-	}
-	source, ok := migration.ParseSourceKey(obj.GetAnnotations()[migration.AnnotationMigratedFrom])
+	source, ok := migration.BridgeSource(obj)
 	if !ok {
-		log.FromContext(ctx).V(1).Info("bridge has no valid migrated-from annotation, ignoring", "bridge", client.ObjectKeyFromObject(obj))
+		log.FromContext(ctx).V(1).Info("not a bridge, ignoring", "object", client.ObjectKeyFromObject(obj))
 		return nil
 	}
 	return []reconcile.Request{{NamespacedName: source}}
 }
 
+// policyToSources maps a ClusterPolicy or CEL policy to the sources that name it, so a source waits
+// neither for the policy to appear nor for its rules to change until the next resync.
+func (r *LegacyExceptionReconciler) policyToSources(ctx context.Context, obj client.Object) []reconcile.Request {
+	var sources kyvernov2.PolicyExceptionList
+	if err := r.List(ctx, &sources); err != nil {
+		log.FromContext(ctx).Error(err, "unable to list legacy PolicyExceptions for a policy change", "policy", obj.GetName())
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range sources.Items {
+		src := &sources.Items[i]
+		if migration.IsManagedByKPO(src) {
+			continue
+		}
+		if slices.ContainsFunc(src.Spec.Exceptions, func(e kyvernov2.Exception) bool { return e.PolicyName == obj.GetName() }) {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(src)})
+		}
+	}
+	return requests
+}
+
+// specOrMetadataChanged passes creates, deletes and updates that change the generation, labels or
+// annotations. Status-only updates are ignored, so kyverno-policy-operator and this controller
+// writing the bridge status do not wake each other, and Kyverno's policy status updates are skipped.
+var specOrMetadataChanged = predicate.Or(predicate.GenerationChangedPredicate{}, predicate.LabelChangedPredicate{}, predicate.AnnotationChangedPredicate{})
+
 // SetupWithManager watches legacy PolicyExceptions not generated by kyverno-policy-operator, the
-// bridges, and resync events.
+// bridges, the policies the sources name, and resync events. CEL policy kinds are only watched when
+// the API server serves them.
 func (r *LegacyExceptionReconciler) SetupWithManager(mgr ctrl.Manager, resync <-chan event.GenericEvent) error {
 	notKPO := predicate.NewPredicateFuncs(func(obj client.Object) bool { return !migration.IsManagedByKPO(obj) })
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		Named("legacy-policyexception").
 		For(&kyvernov2.PolicyException{}, builder.WithPredicates(notKPO)).
-		Watches(&policyAPI.PolicyException{}, handler.EnqueueRequestsFromMapFunc(bridgeToSource)).
-		WatchesRawSource(source.Channel(resync, &handler.EnqueueRequestForObject{})).
-		Complete(r)
+		Watches(&policyAPI.PolicyException{}, handler.EnqueueRequestsFromMapFunc(bridgeToSource), builder.WithPredicates(specOrMetadataChanged)).
+		Watches(&kyvernov1.ClusterPolicy{}, handler.EnqueueRequestsFromMapFunc(r.policyToSources), builder.WithPredicates(specOrMetadataChanged)).
+		WatchesRawSource(source.Channel(resync, &handler.EnqueueRequestForObject{}))
+	for _, obj := range migration.CELPolicies() {
+		gvk, err := apiutil.GVKForObject(obj, mgr.GetScheme())
+		if err != nil {
+			return err
+		}
+		if _, err := mgr.GetRESTMapper().RESTMapping(gvk.GroupKind(), gvk.Version); err != nil {
+			if meta.IsNoMatchError(err) {
+				mgr.GetLogger().Info("CEL policy kind not served, not watching it", "kind", gvk.String())
+				continue
+			}
+			return err
+		}
+		b = b.Watches(obj, handler.EnqueueRequestsFromMapFunc(r.policyToSources), builder.WithPredicates(specOrMetadataChanged))
+	}
+	return b.Complete(r)
 }

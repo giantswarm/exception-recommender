@@ -51,13 +51,14 @@ func unitScheme(t *testing.T) *runtime.Scheme {
 // newClient returns a fake client holding objects.
 func newClient(t *testing.T, objects ...client.Object) client.WithWatch {
 	t.Helper()
-	return fake.NewClientBuilder().WithScheme(unitScheme(t)).WithObjects(objects...).Build()
+	return fake.NewClientBuilder().WithScheme(unitScheme(t)).WithObjects(objects...).WithStatusSubresource(&policyAPI.PolicyException{}).Build()
 }
 
 // newClientWith returns a fake client holding objects whose calls go through funcs first.
 func newClientWith(t *testing.T, funcs interceptor.Funcs, objects ...client.Object) client.WithWatch {
 	t.Helper()
-	return fake.NewClientBuilder().WithScheme(unitScheme(t)).WithObjects(objects...).WithInterceptorFuncs(funcs).Build()
+	return fake.NewClientBuilder().WithScheme(unitScheme(t)).WithObjects(objects...).WithStatusSubresource(&policyAPI.PolicyException{}).
+		WithInterceptorFuncs(funcs).Build()
 }
 
 // legacyCRD is a healthy legacy PolicyException CRD serving kyverno.io/v2, which bridge deletion requires.
@@ -129,6 +130,29 @@ func bridgeOf(src *kyvernov2.PolicyException) *policyAPI.PolicyException {
 	bridge := handWrittenBridgeFor(src)
 	bridge.Labels = map[string]string{migration.ManagedByLabel: migration.ComponentName}
 	return bridge
+}
+
+// writtenBridgeOf is the bridge exception-recommender wrote for src while src translated exactly
+// against nonrootPolicy.
+func writtenBridgeOf(t *testing.T, src *kyvernov2.PolicyException) *policyAPI.PolicyException {
+	t.Helper()
+	lookup := func(string) ([]string, bool, error) {
+		return []string{ruleRunAsNonRoot, ruleRunAsNonRootAutogen}, true, nil
+	}
+	translation, err := migration.Translate(src, lookup)
+	require.NoError(t, err)
+	require.Empty(t, translation.State, "source does not translate exactly")
+	bridge := bridgeOf(src)
+	bridge.Labels[policyAPI.MigrationLabel] = policyAPI.MigrationLabelExact
+	bridge.Spec = translation.Spec
+	return bridge
+}
+
+// withSubresourceKind adds the kind "Pod/exec" to src: unsupported, but src still exempts everything
+// it did.
+func withSubresourceKind(src *kyvernov2.PolicyException) *kyvernov2.PolicyException {
+	src.Spec.Match.Any[0].Kinds = append(src.Spec.Match.Any[0].Kinds, "Pod/exec")
+	return src
 }
 
 // handWrittenBridgeFor looks like src's bridge, name and migrated-from annotation included, but lacks

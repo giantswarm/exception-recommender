@@ -12,9 +12,11 @@ import (
 	kyvernov2 "github.com/kyverno/kyverno/api/kyverno/v2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -97,6 +99,16 @@ func bridgeOf(src *kyvernov2.PolicyException) *policyAPI.PolicyException {
 	return bridge
 }
 
+// writtenBridge is the bridge exception-recommender wrote for source(nil) while it translated exactly.
+func writtenBridge(t *testing.T) *policyAPI.PolicyException {
+	t.Helper()
+	translation, err := Translate(source(nil), clusterPolicies)
+	require.NoError(t, err)
+	bridge := bridgeOf(source(nil))
+	bridge.Spec = translation.Spec
+	return bridge
+}
+
 // handWrittenBridgeFor looks like src's bridge but lacks the managed-by label: someone else's object.
 func handWrittenBridgeFor(src *kyvernov2.PolicyException) *policyAPI.PolicyException {
 	return &policyAPI.PolicyException{ObjectMeta: metav1.ObjectMeta{
@@ -108,6 +120,12 @@ func handWrittenBridgeFor(src *kyvernov2.PolicyException) *policyAPI.PolicyExcep
 
 func TestEvaluate(t *testing.T) {
 	exact := source(nil) // giantswarm/cilium
+	written := writtenBridge(t)
+	// otherNamespace widens the source; renamedPolicy names a policy the bridge does not exempt.
+	otherNamespace := source(func(p *kyvernov2.PolicyException) {
+		p.Spec.Match.Any[0].Namespaces = append(p.Spec.Match.Any[0].Namespaces, "other")
+	})
+	renamedPolicy := source(func(p *kyvernov2.PolicyException) { p.Spec.Exceptions[1].PolicyName = "renamed" })
 	// "default/cilium" sorts before "giantswarm/cilium" and shares its bridge name.
 	lower := func() *kyvernov2.PolicyException { return inNamespace(source(nil), "default") }
 	cases := []struct {
@@ -117,6 +135,7 @@ func TestEvaluate(t *testing.T) {
 		wantState  string
 		wantReason string
 		wantWrite  bool
+		wantDelete bool
 	}{
 		{name: "exact without bridge", src: exact, objects: sourcePolicies(),
 			wantState: StatePending, wantReason: ReasonBridgeMissing, wantWrite: true},
@@ -131,15 +150,23 @@ func TestEvaluate(t *testing.T) {
 			wantState: StatePending, wantReason: ReasonBridgeMissing, wantWrite: true},
 		{name: "ClusterPolicy gone, ValidatingPolicy present, own bridge", src: exact,
 			objects: with(sourceCELPolicies(), bridgeOf(exact)), wantState: StateMigrated, wantWrite: true},
-		{name: "neither policy exists keeps the existing bridge", src: exact, objects: with(nil, bridgeOf(exact)),
+		{name: "neither policy exists keeps the unchanged bridge", src: exact, objects: with(nil, written),
 			wantState: StateMigrated},
+		{name: "neither policy exists, source edited but still covering the bridge", src: otherNamespace,
+			objects: with(nil, written), wantState: StateDrifted, wantReason: ReasonPolicyNotFound, wantWrite: true},
+		{name: "neither policy exists, source edited to name another policy", src: renamedPolicy,
+			objects: with(nil, written), wantState: StateDrifted, wantReason: ReasonPolicyNotFound, wantWrite: true},
+		{name: "source edited to name only other policies", src: source(func(p *kyvernov2.PolicyException) {
+			p.Spec.Exceptions = []kyvernov2.Exception{{PolicyName: "renamed", RuleNames: []string{"check"}}}
+		}), objects: with(nil, written), wantState: StatePending, wantReason: ReasonPolicyNotFound, wantDelete: true},
 		{name: "neither policy exists and no bridge", src: exact,
 			wantState: StatePending, wantReason: ReasonPolicyNotFound},
-		{name: "lossy with own bridge keeps it", src: lossySource(), objects: with(sourcePolicies(), bridgeOf(lossySource())),
-			wantState: StateLossy, wantReason: ReasonRuleNames},
-		{name: "unsupported with own bridge keeps it", src: unsupportedSource(),
-			objects:   with(sourcePolicies(), bridgeOf(unsupportedSource())),
-			wantState: StateUnsupported, wantReason: ReasonSelector},
+		{name: "lossy with own bridge narrows it", src: lossySource(), objects: with(sourcePolicies(), written),
+			wantState: StateDrifted, wantReason: ReasonRuleNames, wantWrite: true},
+		{name: "unsupported with own bridge deletes it", src: unsupportedSource(), objects: with(sourcePolicies(), written),
+			wantState: StateUnsupported, wantReason: ReasonSelector, wantDelete: true},
+		{name: "skipped", src: source(func(p *kyvernov2.PolicyException) { p.Labels = map[string]string{SkipLabel: "team"} }),
+			objects: with(sourcePolicies(), written), wantState: StateSkipped, wantReason: ReasonGiantSwarmOwned},
 		{name: "lower-sorting exact source claims the name while no bridge exists", src: exact,
 			objects: with(sourcePolicies(), lower()), wantState: StateCollision, wantReason: ReasonNameTaken},
 		{name: "lowest-sorting source writes the bridge", src: lower(), objects: with(sourcePolicies(), exact),
@@ -165,14 +192,133 @@ func TestEvaluate(t *testing.T) {
 			assert.Equal(t, tc.wantState, got.State)
 			assert.Equal(t, tc.wantReason, got.Reason)
 			assert.Equal(t, tc.wantWrite, got.Write)
+			assert.Equal(t, tc.wantDelete, got.Delete)
 		})
 	}
 }
 
-func TestPolicyRulesIncludesAutogen(t *testing.T) {
+func TestEvaluateLabelAndCondition(t *testing.T) {
+	adminOnly := source(func(p *kyvernov2.PolicyException) { p.Spec.Background = ptr.To(false) })
+	cases := map[string]struct {
+		src        *kyvernov2.PolicyException
+		objects    []client.Object
+		wantState  string
+		wantReason string
+		wantLabel  string
+		wantStatus metav1.ConditionStatus
+		wantCond   string
+	}{
+		"exact without bridge": {src: source(nil), objects: sourcePolicies(), wantState: StatePending, wantReason: ReasonBridgeMissing,
+			wantLabel: policyAPI.MigrationLabelExact, wantStatus: metav1.ConditionTrue, wantCond: policyAPI.ReasonMigrationExact},
+		"exact with own bridge": {src: source(nil), objects: with(sourcePolicies(), writtenBridge(t)), wantState: StateMigrated,
+			wantLabel: policyAPI.MigrationLabelExact, wantStatus: metav1.ConditionTrue, wantCond: policyAPI.ReasonMigrationExact},
+		"background false": {src: adminOnly, objects: with(sourcePolicies(), writtenBridge(t)), wantState: StateMigrated,
+			wantReason: ReasonBackgroundScan, wantLabel: policyAPI.MigrationLabelLossy, wantStatus: metav1.ConditionFalse,
+			wantCond: policyAPI.ReasonMigrationBackgroundScan},
+		"drifted": {src: lossySource(), objects: with(sourcePolicies(), writtenBridge(t)), wantState: StateDrifted,
+			wantReason: ReasonRuleNames, wantLabel: policyAPI.MigrationLabelDrifted, wantStatus: metav1.ConditionFalse,
+			wantCond: policyAPI.ReasonMigrationDrifted},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// arrange
+			c := newClient(t, tc.objects...)
+
+			// act
+			got, err := Evaluate(context.Background(), c, bridgeNamespace, tc.src)
+
+			// assert
+			require.NoError(t, err)
+			assert.True(t, got.Write)
+			assert.Equal(t, tc.wantState, got.State)
+			assert.Equal(t, tc.wantReason, got.Reason)
+			assert.Equal(t, tc.wantLabel, got.Label)
+			assert.Equal(t, policyAPI.PolicyExceptionMigrated, got.Condition.Type)
+			assert.Equal(t, tc.wantStatus, got.Condition.Status)
+			assert.Equal(t, tc.wantCond, got.Condition.Reason)
+			assert.NotEmpty(t, got.Condition.Message)
+		})
+	}
+}
+
+// The ruleNames of the source cover the rule but not the policy's other rule: the bridge keeps only
+// the other policy, and the condition says what was removed.
+func TestEvaluateDriftNarrowsBridge(t *testing.T) {
 	// arrange
-	p := clusterPolicy(hostPathPolicy, hostPathRule)
-	p.Status.Autogen.Rules = []kyvernov1.Rule{{Name: hostPathAutogenRule}}
+	c := newClient(t, with(sourcePolicies(), writtenBridge(t))...)
+
+	// act
+	got, err := Evaluate(context.Background(), c, bridgeNamespace, lossySource())
+
+	// assert
+	require.NoError(t, err)
+	assert.Equal(t, []string{hostPathPolicy}, got.Spec.Policies)
+	assert.Equal(t, writtenBridge(t).Spec.Targets, got.Spec.Targets)
+	assert.Contains(t, got.Condition.Message, "policy "+nonrootPolicy)
+}
+
+// A drifted bridge that is still covered keeps its spec, and the message of an earlier narrowing.
+func TestEvaluateDriftKeepsCoveredBridgeAndMessage(t *testing.T) {
+	// arrange
+	bridge := writtenBridge(t)
+	bridge.Status.Conditions = []metav1.Condition{{Type: policyAPI.PolicyExceptionMigrated, Status: metav1.ConditionFalse,
+		Reason: policyAPI.ReasonMigrationDrifted, Message: "earlier narrowing"}}
+	c := newClient(t, bridge)
+	// Wider than before, and no policy exists to check ruleNames against.
+	src := source(func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Namespaces = nil })
+
+	// act
+	got, err := Evaluate(context.Background(), c, bridgeNamespace, src)
+
+	// assert
+	require.NoError(t, err)
+	assert.Equal(t, StateDrifted, got.State)
+	assert.Equal(t, bridge.Spec, got.Spec)
+	assert.Equal(t, "earlier narrowing", got.Condition.Message)
+}
+
+// Skipped sources never claim a bridge name.
+func TestEvaluateSkippedLowerSourceDoesNotClaimName(t *testing.T) {
+	// arrange
+	skipped := inNamespace(source(nil), "default")
+	skipped.Labels = map[string]string{SkipLabel: "team"}
+	c := newClient(t, with(sourcePolicies(), skipped)...)
+
+	// act
+	got, err := Evaluate(context.Background(), c, bridgeNamespace, source(nil))
+
+	// assert
+	require.NoError(t, err)
+	assert.Equal(t, StatePending, got.State)
+	assert.True(t, got.Write)
+}
+
+// A copy of the bridge under another name, or one whose name does not match its annotation, is not
+// owned: the source reports a collision instead of writing to it.
+func TestEvaluateOwnershipNeedsMatchingName(t *testing.T) {
+	// arrange
+	bridge := writtenBridge(t)
+	bridge.Annotations[AnnotationMigratedFrom] = "giantswarm/other"
+	c := newClient(t, with(sourcePolicies(), bridge)...)
+
+	// act
+	got, err := Evaluate(context.Background(), c, bridgeNamespace, source(nil))
+
+	// assert
+	require.NoError(t, err)
+	assert.Equal(t, StateCollision, got.State)
+	assert.False(t, got.Write)
+}
+
+// Kyverno fills status.autogen asynchronously; the rules are computed as its engine does instead.
+func TestPolicyRulesComputesAutogen(t *testing.T) {
+	// arrange
+	p := clusterPolicy(hostPathPolicy)
+	p.Spec.Rules = []kyvernov1.Rule{{
+		Name:           hostPathRule,
+		MatchResources: kyvernov1.MatchResources{Any: kyvernov1.ResourceFilters{{ResourceDescription: kyvernov1.ResourceDescription{Kinds: []string{kindPod}}}}},
+		Validation:     &kyvernov1.Validation{Message: "no host path", RawPattern: &apiextensionsv1.JSON{Raw: []byte(`{"spec":{"=(volumes)":[{"X(hostPath)":"null"}]}}`)}},
+	}}
 	c := newClient(t, p)
 
 	// act
@@ -181,7 +327,7 @@ func TestPolicyRulesIncludesAutogen(t *testing.T) {
 	// assert
 	require.NoError(t, err)
 	assert.True(t, found)
-	assert.Equal(t, []string{hostPathRule, hostPathAutogenRule}, got)
+	assert.ElementsMatch(t, []string{hostPathRule, hostPathAutogenRule, "autogen-cronjob-" + hostPathRule}, got)
 }
 
 func TestPolicyRulesCELPolicies(t *testing.T) {

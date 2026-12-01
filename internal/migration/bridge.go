@@ -5,7 +5,6 @@ package migration
 import (
 	"strings"
 
-	policyAPI "github.com/giantswarm/policy-api/api/v1alpha1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -20,6 +19,11 @@ const (
 	MaxNameLength = 253
 	// LegacyCRDName is the CustomResourceDefinition of the sources.
 	LegacyCRDName = "policyexceptions.kyverno.io"
+	// SkipLabel marks sources owned by Giant Swarm (for example those shipped by kyverno-app), whatever
+	// its value. They are never bridged.
+	SkipLabel = "application.giantswarm.io/team"
+	// StatusFieldManager is the field manager of the Migrated condition on the bridge status.
+	StatusFieldManager = "exception-recommender-status"
 )
 
 // Migration states, the values of the "state" metric label.
@@ -29,10 +33,15 @@ const (
 	StateLossy       = "lossy"
 	StateUnsupported = "unsupported"
 	StateCollision   = "collision"
+	// StateDrifted means the source changed after it was bridged and no longer translates exactly.
+	// The bridge is kept, narrowed to what the source still exempts.
+	StateDrifted = "drifted"
+	// StateSkipped means the source carries SkipLabel and is never bridged.
+	StateSkipped = "skipped"
 )
 
 // States lists every state, so gauges can report zero for the ones not seen.
-var States = []string{StatePending, StateMigrated, StateLossy, StateUnsupported, StateCollision}
+var States = []string{StatePending, StateMigrated, StateLossy, StateUnsupported, StateCollision, StateDrifted, StateSkipped}
 
 // BridgeName is the name of the Giant Swarm PolicyException that bridges src.
 func BridgeName(src client.Object) string {
@@ -58,8 +67,29 @@ func IsManagedByKPO(obj client.Object) bool {
 	return obj.GetLabels()[ManagedByLabel] == KPOComponentName
 }
 
+// IsSkipped reports whether src is owned by Giant Swarm and must not be bridged.
+func IsSkipped(src client.Object) bool {
+	_, ok := src.GetLabels()[SkipLabel]
+	return ok
+}
+
+// BridgeSource returns the source of obj when exception-recommender owns obj: it carries the
+// managed-by label, a valid migrated-from annotation, and the name derived from that annotation.
+// A copy under another name, or a gspolex that only carries the label, is not a bridge.
+func BridgeSource(obj client.Object) (types.NamespacedName, bool) {
+	if obj.GetLabels()[ManagedByLabel] != ComponentName {
+		return types.NamespacedName{}, false
+	}
+	source, ok := ParseSourceKey(obj.GetAnnotations()[AnnotationMigratedFrom])
+	if !ok || obj.GetName() != source.Name+BridgeSuffix {
+		return types.NamespacedName{}, false
+	}
+	return source, true
+}
+
 // IsBridgeFor reports whether bridge was written by exception-recommender for the source with this key.
 // Only such objects may be updated or deleted.
-func IsBridgeFor(bridge *policyAPI.PolicyException, sourceKey string) bool {
-	return bridge.Labels[ManagedByLabel] == ComponentName && bridge.Annotations[AnnotationMigratedFrom] == sourceKey
+func IsBridgeFor(bridge client.Object, sourceKey string) bool {
+	source, ok := BridgeSource(bridge)
+	return ok && source.String() == sourceKey
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -105,15 +106,35 @@ func TestReconcileSkipsKPOManagedSource(t *testing.T) {
 	assertNoBridge(t, c, "bridged a kyverno-policy-operator exception")
 }
 
-func TestReconcileKeepsBridgeWhenSourceDrifts(t *testing.T) {
+// A source edited so that it no longer translates exactly but still exempts everything its bridge
+// exempts keeps the bridge spec; the bridge is marked drifted.
+func TestReconcileKeepsCoveredBridgeWhenSourceDrifts(t *testing.T) {
+	// arrange
+	src := withSubresourceKind(exactSource())
+	c := newClient(t, nonrootPolicy(), src, writtenBridgeOf(t, exactSource()), legacyCRD())
+	before := requireBridge(t, c)
+
+	// act
+	err := reconcileSource(t, newReconciler(c, c))
+
+	// assert
+	require.NoError(t, err)
+	after := requireBridge(t, c)
+	assert.Equal(t, before.Spec, after.Spec, "bridge spec changed")
+	assert.Equal(t, policyAPI.MigrationLabelDrifted, after.Labels[policyAPI.MigrationLabel])
+	requireCondition(t, after, metav1.ConditionFalse, policyAPI.ReasonMigrationDrifted)
+}
+
+// A bridge must never exempt more than its source: when the source no longer covers anything the
+// bridge exempts, the bridge is deleted.
+func TestReconcileDeletesBridgeNoLongerCovered(t *testing.T) {
 	for name, src := range map[string]*kyvernov2.PolicyException{
 		"lossy":       lossySource(),
 		"unsupported": unsupportedSource(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			// arrange
-			c := newClient(t, nonrootPolicy(), src, bridgeOf(src), legacyCRD())
-			before := requireBridge(t, c)
+			c := newClient(t, nonrootPolicy(), src, writtenBridgeOf(t, exactSource()), legacyCRD())
 			removed := testsupport.CounterDelta(BridgesRemoved)
 
 			// act
@@ -121,14 +142,14 @@ func TestReconcileKeepsBridgeWhenSourceDrifts(t *testing.T) {
 
 			// assert
 			require.NoError(t, err)
-			assertBridgeUnchanged(t, c, before)
-			assert.Zero(t, removed(), "bridges_removed_total grew")
+			assertNoBridge(t, c, "bridge kept although it exempts more than its source")
+			assert.Equal(t, 1.0, removed(), "bridges_removed_total growth")
 		})
 	}
 }
 
-// Exact source -> bridge; source edited to be lossy -> bridge kept unchanged, state lossy;
-// source deleted -> bridge removed.
+// Exact source -> bridge; source edited but still covering -> bridge kept, drifted; source turns
+// lossy -> bridge deleted.
 func TestReconcileBridgeLifecycle(t *testing.T) {
 	ctx := context.Background()
 	src := exactSource()
@@ -138,27 +159,151 @@ func TestReconcileBridgeLifecycle(t *testing.T) {
 	// exact source: bridge written
 	require.NoError(t, reconcileSource(t, r))
 	written := requireBridge(t, c)
+	assert.Equal(t, policyAPI.MigrationLabelExact, written.Labels[policyAPI.MigrationLabel])
+	requireCondition(t, written, metav1.ConditionTrue, policyAPI.ReasonMigrationExact)
 
-	// source turns lossy: bridge kept unchanged
+	// source edited, still covering the bridge: spec kept, marked drifted
 	require.NoError(t, c.Get(ctx, sourceKey, src))
-	src.Spec.Exceptions = lossySource().Spec.Exceptions
+	withSubresourceKind(src)
 	require.NoError(t, c.Update(ctx, src))
 
 	require.NoError(t, reconcileSource(t, r))
 
-	assertBridgeUnchanged(t, c, written)
+	kept := requireBridge(t, c)
+	assert.Equal(t, written.Spec, kept.Spec)
+	assert.Equal(t, policyAPI.MigrationLabelDrifted, kept.Labels[policyAPI.MigrationLabel])
 	status, err := migration.Evaluate(ctx, c, testBridgeNamespace, src)
 	require.NoError(t, err)
-	assert.Equal(t, migration.StateLossy, status.State)
-	assert.Equal(t, migration.ReasonRuleNames, status.Reason)
-	assert.True(t, status.OwnsBridge(src), "bridge no longer owned by the source")
+	assert.Equal(t, migration.StateDrifted, status.State)
+	assert.Equal(t, migration.ReasonKindFormat, status.Reason)
 
-	// source deleted: bridge removed
-	require.NoError(t, c.Delete(ctx, src))
+	// source turns lossy: the bridge would exempt more, so it is deleted
+	require.NoError(t, c.Get(ctx, sourceKey, src))
+	src.Spec = lossySource().Spec
+	require.NoError(t, c.Update(ctx, src))
 
 	require.NoError(t, reconcileSource(t, r))
 
-	assertNoBridge(t, c, "bridge of a deleted source kept")
+	assertNoBridge(t, c, "bridge of a lossy source kept")
+	status, err = migration.Evaluate(ctx, c, testBridgeNamespace, src)
+	require.NoError(t, err)
+	assert.Equal(t, migration.StateLossy, status.State)
+}
+
+func TestReconcileWritesLabelConditionAndExactNames(t *testing.T) {
+	cases := map[string]struct {
+		src        *kyvernov2.PolicyException
+		wantLabel  string
+		wantStatus metav1.ConditionStatus
+		wantReason string
+	}{
+		"exact": {src: exactSource(), wantLabel: policyAPI.MigrationLabelExact, wantStatus: metav1.ConditionTrue,
+			wantReason: policyAPI.ReasonMigrationExact},
+		"background false": {src: adminOnly(exactSource()), wantLabel: policyAPI.MigrationLabelLossy,
+			wantStatus: metav1.ConditionFalse, wantReason: policyAPI.ReasonMigrationBackgroundScan},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			// arrange
+			c := newClient(t, nonrootPolicy(), tc.src)
+
+			// act
+			err := reconcileSource(t, newReconciler(c, c))
+
+			// assert
+			require.NoError(t, err)
+			bridge := requireBridge(t, c)
+			assert.Equal(t, tc.wantLabel, bridge.Labels[policyAPI.MigrationLabel])
+			condition := requireCondition(t, bridge, tc.wantStatus, tc.wantReason)
+			assert.Equal(t, bridge.Generation, condition.ObservedGeneration)
+			for _, target := range bridge.Spec.Targets {
+				assert.Equal(t, policyAPI.NameMatchExact, target.NameMatch, "target %s", target.Kind)
+			}
+		})
+	}
+}
+
+// A second reconcile of an unchanged source writes nothing: neither the bridge nor its status.
+func TestReconcileNoWriteOnNoOp(t *testing.T) {
+	// arrange
+	writes := 0
+	count := interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			writes++
+			return c.Create(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			writes++
+			return c.Update(ctx, obj, opts...)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			writes++
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			writes++
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	}
+	c := newClientWith(t, count, nonrootPolicy(), exactSource())
+	r := newReconciler(c, c)
+	require.NoError(t, reconcileSource(t, r))
+	require.Equal(t, 2, writes, "first reconcile: create the bridge and set its condition")
+
+	// act
+	err := reconcileSource(t, r)
+
+	// assert
+	require.NoError(t, err)
+	assert.Equal(t, 2, writes, "second reconcile wrote")
+}
+
+// Clusters may still run a CRD without the status subresource: the bridge stays and no error is
+// returned; the next resync retries.
+func TestReconcileStatusNotServed(t *testing.T) {
+	// arrange
+	notServed := interceptor.Funcs{SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+		return apierrors.NewNotFound(policyAPI.GroupVersion.WithResource("policyexceptions").GroupResource(), bridgeKey.Name)
+	}}
+	c := newClientWith(t, notServed, nonrootPolicy(), exactSource())
+
+	// act
+	err := reconcileSource(t, newReconciler(c, c))
+
+	// assert
+	require.NoError(t, err)
+	requireBridge(t, c)
+}
+
+func TestReconcileStatusWriteFailsKeepsBridge(t *testing.T) {
+	// arrange
+	failing := interceptor.Funcs{SubResourcePatch: func(context.Context, client.Client, string, client.Object, client.Patch, ...client.SubResourcePatchOption) error {
+		return testsupport.ErrBoom
+	}}
+	c := newClientWith(t, failing, nonrootPolicy(), exactSource())
+	statusFailed := testsupport.CounterDelta(TranslationErrors.WithLabelValues(ReasonStatusFailed))
+
+	// act
+	err := reconcileSource(t, newReconciler(c, c))
+
+	// assert
+	assert.ErrorIs(t, err, testsupport.ErrBoom, "a failed status write is retried")
+	requireBridge(t, c)
+	assert.Equal(t, 1.0, statusFailed(), "status_failed growth")
+}
+
+func TestReconcileSkipsGiantSwarmOwnedSource(t *testing.T) {
+	// arrange
+	src := exactSource()
+	src.Labels = map[string]string{migration.SkipLabel: "team-a"}
+	c := newClient(t, nonrootPolicy(), src)
+
+	// act
+	err := reconcileSource(t, newReconciler(c, c))
+
+	// assert
+	require.NoError(t, err)
+	assertNoBridge(t, c, "bridged a Giant Swarm-owned source")
 }
 
 // The ClusterPolicy was replaced by a ValidatingPolicy of the same name: ruleNames are not checked,
@@ -328,7 +473,7 @@ func TestReconcileKeepsBridgeRecreatedBeforeDelete(t *testing.T) {
 // Neither a ClusterPolicy nor a CEL policy of that name exists any more: the bridge stays as written.
 func TestReconcileKeepsBridgeWhenPolicyGone(t *testing.T) {
 	// arrange
-	c := newClient(t, exactSource(), bridgeOf(exactSource()))
+	c := newClient(t, exactSource(), writtenBridgeOf(t, exactSource()))
 	before := requireBridge(t, c)
 
 	// act
@@ -456,6 +601,8 @@ func TestBridgeToSource(t *testing.T) {
 	noAnnotation.Annotations = nil
 	malformedAnnotation := bridgeOf(exactSource())
 	malformedAnnotation.Annotations[migration.AnnotationMigratedFrom] = sourceKey.Name
+	copied := bridgeOf(exactSource())
+	copied.Name = "copy"
 
 	cases := map[string]struct {
 		bridge *policyAPI.PolicyException
@@ -466,6 +613,7 @@ func TestBridgeToSource(t *testing.T) {
 		"managed by kyverno-policy-operator": {bridge: kpoLabelled},
 		"no migrated-from annotation":        {bridge: noAnnotation},
 		"malformed migrated-from annotation": {bridge: malformedAnnotation},
+		"copy under another name":            {bridge: copied},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -474,4 +622,21 @@ func TestBridgeToSource(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// requireCondition returns the Migrated condition of bridge and checks its status and reason.
+func requireCondition(t *testing.T, bridge *policyAPI.PolicyException, status metav1.ConditionStatus, reason string) *metav1.Condition {
+	t.Helper()
+	condition := meta.FindStatusCondition(bridge.Status.Conditions, policyAPI.PolicyExceptionMigrated)
+	require.NotNil(t, condition, "no Migrated condition")
+	assert.Equal(t, status, condition.Status)
+	assert.Equal(t, reason, condition.Reason)
+	return condition
+}
+
+// adminOnly makes src apply only at admission.
+func adminOnly(src *kyvernov2.PolicyException) *kyvernov2.PolicyException {
+	background := false
+	src.Spec.Background = &background
+	return src
 }

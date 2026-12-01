@@ -34,6 +34,11 @@ const (
 	ReasonPolicyNotFound    = "policy_not_found"
 	ReasonBridgeMissing     = "bridge_missing"
 	ReasonNameTaken         = "name_taken"
+	// ReasonBackgroundScan marks a migrated source with spec.background: false. Admission is the
+	// same; the bridge also applies in background scans, so policy reports may differ.
+	ReasonBackgroundScan = "background_scan"
+	// ReasonGiantSwarmOwned marks a source skipped because it carries SkipLabel.
+	ReasonGiantSwarmOwned = "giantswarm_owned"
 )
 
 // RuleLookup returns the rules that ruleNames must cover for the policy called name: the rules of the
@@ -69,7 +74,7 @@ func Translate(src *kyvernov2.PolicyException, lookup RuleLookup) (Translation, 
 		}
 		namespaces := append([]string{}, filter.Namespaces...)
 		for _, kind := range filter.Kinds {
-			spec.Targets = append(spec.Targets, policyAPI.Target{Kind: kind, Names: names, Namespaces: namespaces})
+			spec.Targets = append(spec.Targets, policyAPI.Target{Kind: kind, Names: names, Namespaces: namespaces, NameMatch: policyAPI.NameMatchExact})
 		}
 	}
 	for _, exception := range src.Spec.Exceptions {

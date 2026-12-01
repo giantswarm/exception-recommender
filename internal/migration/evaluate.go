@@ -3,13 +3,17 @@ package migration
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	policyAPI "github.com/giantswarm/policy-api/api/v1alpha1"
 	policiesv1 "github.com/kyverno/api/api/policies.kyverno.io/v1"
 	kyvernov1 "github.com/kyverno/kyverno/api/kyverno/v1"
 	kyvernov2 "github.com/kyverno/kyverno/api/kyverno/v2"
+	"github.com/kyverno/kyverno/pkg/autogen"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/log"
@@ -20,9 +24,15 @@ import (
 type Status struct {
 	State  string
 	Reason string
-	// Write is true when the bridge must be created or updated with Spec.
-	Write bool
-	Spec  policyAPI.PolicyExceptionSpec
+	// Write is true when the bridge must be created or updated with Spec and Label, and then get
+	// Condition.
+	Write     bool
+	Spec      policyAPI.PolicyExceptionSpec
+	Label     string
+	Condition metav1.Condition
+	// Delete is true when Bridge must be deleted because the source no longer exempts anything it
+	// does.
+	Delete bool
 	// Bridge is the existing object named BridgeName(src) in the bridge namespace, or nil.
 	Bridge *policyAPI.PolicyException
 }
@@ -36,6 +46,10 @@ func (s Status) OwnsBridge(src client.Object) bool {
 func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src *kyvernov2.PolicyException) (Status, error) {
 	logger := log.FromContext(ctx)
 
+	if IsSkipped(src) {
+		return Status{State: StateSkipped, Reason: ReasonGiantSwarmOwned}, nil
+	}
+
 	lookup := PolicyRules(ctx, c)
 	translation, err := Translate(src, lookup)
 	if err != nil {
@@ -43,8 +57,7 @@ func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src 
 	}
 	status := Status{State: translation.State, Reason: translation.Reason, Spec: translation.Spec}
 
-	// A name that is too long cannot exist; every other state needs the bridge, even unsupported and
-	// lossy ones, whose earlier bridge is kept.
+	// A name that is too long cannot exist; every other state needs the bridge.
 	if translation.Reason != ReasonNameTooLong {
 		var bridge policyAPI.PolicyException
 		err := c.Get(ctx, types.NamespacedName{Namespace: bridgeNamespace, Name: BridgeName(src)}, &bridge)
@@ -58,21 +71,28 @@ func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src 
 			return Status{}, err
 		}
 	}
+	owned := status.OwnsBridge(src)
 
 	switch {
 	case translation.State == StateUnsupported || translation.State == StateLossy:
-		// Never written. A bridge written while the source was exact is kept as it was, and the
-		// state stays lossy or unsupported so the drift shows in the metrics.
-	case status.Bridge != nil && !status.OwnsBridge(src):
+		if owned {
+			return drifted(src, status, translation, lookup)
+		}
+	case status.Bridge != nil && !owned:
 		status.State, status.Reason = StateCollision, ReasonNameTaken
-	case translation.State == StatePending && status.OwnsBridge(src):
-		// Neither a ClusterPolicy nor a CEL policy of that name exists any more. The bridge was
-		// exact when written, so it stays as it is.
-		status.State, status.Reason = StateMigrated, ""
+	case translation.State == StatePending && owned:
+		if equality.Semantic.DeepEqual(status.Bridge.Spec, translation.Spec) {
+			// Neither a ClusterPolicy nor a CEL policy of that name exists any more, and the source
+			// did not change since the bridge was written. The bridge stays as it is.
+			status.State, status.Reason = StateMigrated, ""
+			return status, nil
+		}
+		return drifted(src, status, translation, lookup)
 	case translation.State == StatePending:
 		// Nothing to check ruleNames against, and no policy to exempt; write nothing.
 	case status.Bridge != nil:
 		status.State, status.Write = StateMigrated, true
+		setExact(src, &status)
 	default:
 		claimed, err := claimedByLowerSource(ctx, c, src, lookup)
 		if err != nil {
@@ -82,9 +102,59 @@ func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src 
 			status.State, status.Reason = StateCollision, ReasonNameTaken
 		} else {
 			status.State, status.Reason, status.Write = StatePending, ReasonBridgeMissing, true
+			setExact(src, &status)
 		}
 	}
 	return status, nil
+}
+
+// setExact sets the label and condition of a bridge that translates src exactly. A source that
+// applies only at admission is marked, since the bridge also applies in background scans.
+func setExact(src *kyvernov2.PolicyException, status *Status) {
+	if !src.Spec.BackgroundProcessingEnabled() {
+		if status.State == StateMigrated {
+			status.Reason = ReasonBackgroundScan
+		}
+		status.Label = policyAPI.MigrationLabelLossy
+		status.Condition = migratedCondition(metav1.ConditionFalse, policyAPI.ReasonMigrationBackgroundScan,
+			fmt.Sprintf("The source %s sets spec.background: false. Admission is the same, but this PolicyException also applies in background scans, so policy reports may show fewer violations.", SourceKey(src)))
+		return
+	}
+	status.Label = policyAPI.MigrationLabelExact
+	status.Condition = migratedCondition(metav1.ConditionTrue, policyAPI.ReasonMigrationExact,
+		fmt.Sprintf("This PolicyException exempts exactly what the source %s exempts.", SourceKey(src)))
+}
+
+// drifted handles a source whose own bridge no longer matches its translation. The bridge is kept
+// as long as the source still exempts everything it exempts, narrowed to what the source still
+// exempts otherwise, and deleted when that is nothing. A bridge never exempts more than its source.
+func drifted(src *kyvernov2.PolicyException, status Status, translation Translation, lookup RuleLookup) (Status, error) {
+	narrowed, removed, err := Narrow(status.Bridge.Spec, src, lookup)
+	if err != nil {
+		return Status{}, err
+	}
+	if len(narrowed.Policies) == 0 || len(narrowed.Targets) == 0 {
+		status.State, status.Reason, status.Delete = translation.State, translation.Reason, true
+		return status, nil
+	}
+	status.State, status.Reason, status.Write = StateDrifted, translation.Reason, true
+	status.Spec, status.Label = narrowed, policyAPI.MigrationLabelDrifted
+	message := fmt.Sprintf("The source %s changed and no longer translates exactly (%s).", SourceKey(src), translation.Reason)
+	if len(removed) == 0 {
+		message += " This PolicyException is kept unchanged, because the source still exempts everything it exempts."
+		// Keep the message that says what an earlier narrowing removed.
+		if live := meta.FindStatusCondition(status.Bridge.Status.Conditions, policyAPI.PolicyExceptionMigrated); live != nil && live.Reason == policyAPI.ReasonMigrationDrifted {
+			message = live.Message
+		}
+	} else {
+		message += " Removed what the source no longer exempts: " + strings.Join(removed, "; ") + "."
+	}
+	status.Condition = migratedCondition(metav1.ConditionFalse, policyAPI.ReasonMigrationDrifted, message)
+	return status, nil
+}
+
+func migratedCondition(conditionStatus metav1.ConditionStatus, reason, message string) metav1.Condition {
+	return metav1.Condition{Type: policyAPI.PolicyExceptionMigrated, Status: conditionStatus, Reason: reason, Message: message}
 }
 
 // claimedByLowerSource reports whether another exact source with the same name, whose
@@ -99,7 +169,7 @@ func claimedByLowerSource(ctx context.Context, c client.Reader, src *kyvernov2.P
 	}
 	for i := range sources.Items {
 		other := &sources.Items[i]
-		if other.Name != src.Name || SourceKey(other) >= SourceKey(src) || IsManagedByKPO(other) {
+		if other.Name != src.Name || SourceKey(other) >= SourceKey(src) || IsManagedByKPO(other) || IsSkipped(other) {
 			continue
 		}
 		translation, err := Translate(other, lookup)
@@ -114,25 +184,24 @@ func claimedByLowerSource(ctx context.Context, c client.Reader, src *kyvernov2.P
 	return false, nil
 }
 
-// celPolicies returns empty objects of the cluster-scoped CEL policy kinds a Giant Swarm
+// CELPolicies returns empty objects of the cluster-scoped CEL policy kinds a Giant Swarm
 // PolicyException can name.
-func celPolicies() []client.Object {
+func CELPolicies() []client.Object {
 	return []client.Object{&policiesv1.ValidatingPolicy{}, &policiesv1.MutatingPolicy{}, &policiesv1.ImageValidatingPolicy{}}
 }
 
-// PolicyRules returns a RuleLookup that reads policies through c: the ClusterPolicy's rules, or no
-// rules when only a CEL policy of that name exists.
+// PolicyRules returns a RuleLookup that reads policies through c: the ClusterPolicy's rules,
+// autogen rules included, or no rules when only a CEL policy of that name exists.
 func PolicyRules(ctx context.Context, c client.Reader) RuleLookup {
 	logger := log.FromContext(ctx)
 	return func(name string) ([]string, bool, error) {
 		key := types.NamespacedName{Name: name}
 		var policy kyvernov1.ClusterPolicy
 		if err := c.Get(ctx, key, &policy); err == nil {
+			// Compute the autogen rules as Kyverno's engine does, rather than read them from the
+			// status, which Kyverno fills in asynchronously.
 			var rules []string
-			for _, rule := range policy.Spec.Rules {
-				rules = append(rules, rule.Name)
-			}
-			for _, rule := range policy.Status.Autogen.Rules {
+			for _, rule := range autogen.Default.ComputeRules(&policy, "") {
 				rules = append(rules, rule.Name)
 			}
 			logger.V(1).Info("ClusterPolicy rules", "policy", name, "rules", rules)
@@ -142,7 +211,7 @@ func PolicyRules(ctx context.Context, c client.Reader) RuleLookup {
 			return nil, false, err
 		}
 
-		for _, obj := range celPolicies() {
+		for _, obj := range CELPolicies() {
 			if err := c.Get(ctx, key, obj); err == nil {
 				logger.V(1).Info("no ClusterPolicy, found a CEL policy with no rules to check", "policy", name, "type", fmt.Sprintf("%T", obj))
 				return nil, true, nil

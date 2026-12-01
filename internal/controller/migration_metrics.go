@@ -18,16 +18,17 @@ const (
 	ReasonLookupFailed = "lookup_failed"
 	ReasonApplyFailed  = "apply_failed"
 	ReasonDeleteFailed = "delete_failed"
+	ReasonStatusFailed = "status_failed"
 )
 
 var (
 	BridgesRemoved = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "exception_recommender_bridges_removed_total",
-		Help: "Migration bridges deleted because their legacy PolicyException was deleted.",
+		Help: "Migration bridges deleted because their legacy PolicyException was deleted or no longer exempts anything the bridge exempts.",
 	})
 	TranslationErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "exception_recommender_translation_errors_total",
-		Help: "Errors looking up policies or bridges, or writing or deleting bridges.",
+		Help: "Errors looking up policies or bridges, writing or deleting bridges, or setting their Migrated condition.",
 	}, []string{"reason"})
 	LastResync = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "exception_recommender_last_resync_timestamp_seconds",
@@ -83,8 +84,8 @@ func (c *MigrationCollector) Collect(ch chan<- prometheus.Metric) {
 			continue
 		}
 		counts[status.State]++
-		// migrated_name is set only while the source's own bridge exists. With state lossy or
-		// unsupported it marks a bridge kept after the source drifted.
+		// migrated_name is set only while the source's own bridge exists. With state lossy,
+		// unsupported or pending it marks a bridge about to be deleted because the source drifted.
 		migratedName := ""
 		if status.OwnsBridge(src) {
 			migratedName = migration.BridgeName(src)
