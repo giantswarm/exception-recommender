@@ -92,5 +92,12 @@ recommender:
 # bridges a cluster's legacy exceptions. Set to false to run ER without bridging.
 migrationBridges:
   enabled: true
-  # Must be kyverno-policy-operator's destination namespace.
+  # Must be kyverno-policy-operator's destination namespace, and must already exist: the chart
+  # creates a Role and RoleBinding in it but not the namespace itself.
   namespace: policy-exceptions
+
+monitoring:
+  podMonitor:
+    # Scrape the metrics endpoint. Only rendered when the cluster serves monitoring.coreos.com/v1
+    # PodMonitor.
+    enabled: true

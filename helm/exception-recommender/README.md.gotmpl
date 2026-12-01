@@ -11,4 +11,13 @@
 
 {{ template "chart.requirementsSection" . }}
 
+## Migration bridges
+
+`migrationBridges.namespace` (default `policy-exceptions`) must already exist and must be
+kyverno-policy-operator's destination namespace. The chart creates a Role and RoleBinding there but
+not the namespace itself.
+
+`monitoring.podMonitor.enabled` (default `true`) adds a PodMonitor for the metrics port, only when
+the cluster serves `monitoring.coreos.com/v1` PodMonitor.
+
 {{ template "chart.valuesSection" . }}

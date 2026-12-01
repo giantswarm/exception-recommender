@@ -4,6 +4,15 @@ A Helm chart for exception-recommender, which bridges legacy Kyverno PolicyExcep
 
 **Homepage:** <https://github.com/giantswarm/exception-recommender>
 
+## Migration bridges
+
+`migrationBridges.namespace` (default `policy-exceptions`) must already exist and must be
+kyverno-policy-operator's destination namespace. The chart creates a Role and RoleBinding there but
+not the namespace itself.
+
+`monitoring.podMonitor.enabled` (default `true`) adds a PodMonitor for the metrics port, only when
+the cluster serves `monitoring.coreos.com/v1` PodMonitor.
+
 ## Values
 
 | Key | Type | Default | Description |
@@ -54,3 +63,4 @@ A Helm chart for exception-recommender, which bridges legacy Kyverno PolicyExcep
 | recommender.createNamespace | bool | `false` |  |
 | migrationBridges.enabled | bool | `true` |  |
 | migrationBridges.namespace | string | `"policy-exceptions"` |  |
+| monitoring.podMonitor.enabled | bool | `true` |  |

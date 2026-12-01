@@ -105,6 +105,13 @@ rules:
       - update
       - patch
       - delete
+  # The Migrated condition, set with server-side apply.
+  - apiGroups:
+      - policy.giantswarm.io
+    resources:
+      - policyexceptions/status
+    verbs:
+      - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
