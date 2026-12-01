@@ -18,7 +18,7 @@ func TestMigrationCollector(t *testing.T) {
 	// drifted was edited after it was bridged and still exempts everything its bridge does.
 	drifted := withSubresourceKind(withName(exactSource(), "drifted"))
 	skipped := withName(exactSource(), "skipped")
-	skipped.Labels = map[string]string{migration.SkipLabel: "team-a"}
+	skipped.Labels = map[string]string{migration.SkipLabel: testTeam}
 	admissionOnly := adminOnly(withName(exactSource(), "admission-only"))
 	c := newClient(t,
 		nonrootPolicy(),

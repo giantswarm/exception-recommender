@@ -29,6 +29,8 @@ const (
 	ruleRunAsNonRoot        = "run-as-non-root"
 	ruleRunAsNonRootAutogen = "autogen-run-as-non-root"
 	kindPod                 = "Pod"
+	// testTeam is a value of the skip label.
+	testTeam = "team-a"
 )
 
 // sourceKey is the default source's key and bridgeKey its bridge's.

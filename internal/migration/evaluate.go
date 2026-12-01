@@ -30,8 +30,8 @@ type Status struct {
 	Spec      policyAPI.PolicyExceptionSpec
 	Label     string
 	Condition metav1.Condition
-	// Delete is true when Bridge must be deleted because the source no longer exempts anything it
-	// does.
+	// Delete is true when Bridge must be deleted: the source no longer exempts anything it does, or
+	// the source is skipped.
 	Delete bool
 	// Bridge is the existing object named BridgeName(src) in the bridge namespace, or nil.
 	Bridge *policyAPI.PolicyException
@@ -44,10 +44,17 @@ func (s Status) OwnsBridge(src client.Object) bool {
 
 // Evaluate decides the migration state of src.
 func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src *kyvernov2.PolicyException) (Status, error) {
-	logger := log.FromContext(ctx)
-
 	if IsSkipped(src) {
-		return Status{State: StateSkipped, Reason: ReasonGiantSwarmOwned}, nil
+		// Giant Swarm-owned exceptions ship their own CEL equivalents; a bridge written before the
+		// source was labelled is deleted.
+		status := Status{State: StateSkipped, Reason: ReasonGiantSwarmOwned}
+		bridge, err := getBridge(ctx, c, bridgeNamespace, src)
+		if err != nil {
+			return Status{}, err
+		}
+		status.Bridge = bridge
+		status.Delete = status.OwnsBridge(src)
+		return status, nil
 	}
 
 	lookup := PolicyRules(ctx, c)
@@ -56,20 +63,9 @@ func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src 
 		return Status{}, err
 	}
 	status := Status{State: translation.State, Reason: translation.Reason, Spec: translation.Spec}
-
-	// A name that is too long cannot exist; every other state needs the bridge.
-	if translation.Reason != ReasonNameTooLong {
-		var bridge policyAPI.PolicyException
-		err := c.Get(ctx, types.NamespacedName{Namespace: bridgeNamespace, Name: BridgeName(src)}, &bridge)
-		switch {
-		case err == nil:
-			status.Bridge = &bridge
-		case apierrors.IsNotFound(err):
-			logger.V(1).Info("no bridge yet", "bridge", BridgeName(src))
-		default:
-			logger.Error(err, "unable to get bridge", "bridge", BridgeName(src))
-			return Status{}, err
-		}
+	status.Bridge, err = getBridge(ctx, c, bridgeNamespace, src)
+	if err != nil {
+		return Status{}, err
 	}
 	owned := status.OwnsBridge(src)
 
@@ -106,6 +102,27 @@ func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src 
 		}
 	}
 	return status, nil
+}
+
+// getBridge returns the object named BridgeName(src) in the bridge namespace, or nil. A name that
+// is too long cannot exist and is not looked up.
+func getBridge(ctx context.Context, c client.Reader, bridgeNamespace string, src *kyvernov2.PolicyException) (*policyAPI.PolicyException, error) {
+	logger := log.FromContext(ctx)
+	if len(BridgeName(src)) > MaxNameLength {
+		return nil, nil
+	}
+	var bridge policyAPI.PolicyException
+	err := c.Get(ctx, types.NamespacedName{Namespace: bridgeNamespace, Name: BridgeName(src)}, &bridge)
+	switch {
+	case err == nil:
+		return &bridge, nil
+	case apierrors.IsNotFound(err):
+		logger.V(1).Info("no bridge yet", "bridge", BridgeName(src))
+		return nil, nil
+	default:
+		logger.Error(err, "unable to get bridge", "bridge", BridgeName(src))
+		return nil, err
+	}
 }
 
 // setExact sets the label and condition of a bridge that translates src exactly. A source that

@@ -63,7 +63,7 @@ func TestBridgeSource(t *testing.T) {
 	}{
 		"label, annotation and name":         {obj: owned(nil), wantOK: true},
 		"copy under another name":            {obj: owned(func(m *metav1.ObjectMeta) { m.Name = "copy" })},
-		"name of another source":             {obj: owned(func(m *metav1.ObjectMeta) { m.Annotations[AnnotationMigratedFrom] = "other/" + sourceName })},
+		"name of another source":             {obj: owned(func(m *metav1.ObjectMeta) { m.Annotations[AnnotationMigratedFrom] = "default/other" })},
 		"no managed-by label":                {obj: owned(func(m *metav1.ObjectMeta) { m.Labels = nil })},
 		"managed by kyverno-policy-operator": {obj: owned(func(m *metav1.ObjectMeta) { m.Labels[ManagedByLabel] = KPOComponentName })},
 		"no migrated-from annotation":        {obj: owned(func(m *metav1.ObjectMeta) { m.Annotations = nil })},

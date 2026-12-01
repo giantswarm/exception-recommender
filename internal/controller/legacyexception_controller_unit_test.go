@@ -292,10 +292,28 @@ func TestReconcileStatusWriteFailsKeepsBridge(t *testing.T) {
 	assert.Equal(t, 1.0, statusFailed(), "status_failed growth")
 }
 
+// A bridged source that gains the skip label loses its bridge: Giant Swarm-owned exceptions ship
+// their own CEL equivalents.
+func TestReconcileDeletesBridgeOfSkippedSource(t *testing.T) {
+	// arrange
+	src := exactSource()
+	src.Labels = map[string]string{migration.SkipLabel: testTeam}
+	c := newClient(t, nonrootPolicy(), src, writtenBridgeOf(t, exactSource()), legacyCRD())
+	removed := testsupport.CounterDelta(BridgesRemoved)
+
+	// act
+	err := reconcileSource(t, newReconciler(c, c))
+
+	// assert
+	require.NoError(t, err)
+	assertNoBridge(t, c, "bridge of a Giant Swarm-owned source kept")
+	assert.Equal(t, 1.0, removed(), "bridges_removed_total growth")
+}
+
 func TestReconcileSkipsGiantSwarmOwnedSource(t *testing.T) {
 	// arrange
 	src := exactSource()
-	src.Labels = map[string]string{migration.SkipLabel: "team-a"}
+	src.Labels = map[string]string{migration.SkipLabel: testTeam}
 	c := newClient(t, nonrootPolicy(), src)
 
 	// act

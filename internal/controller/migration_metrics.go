@@ -24,7 +24,7 @@ const (
 var (
 	BridgesRemoved = prometheus.NewCounter(prometheus.CounterOpts{
 		Name: "exception_recommender_bridges_removed_total",
-		Help: "Migration bridges deleted because their legacy PolicyException was deleted or no longer exempts anything the bridge exempts.",
+		Help: "Migration bridges deleted because their legacy PolicyException was deleted, no longer exempts anything the bridge exempts, or is owned by Giant Swarm.",
 	})
 	TranslationErrors = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "exception_recommender_translation_errors_total",

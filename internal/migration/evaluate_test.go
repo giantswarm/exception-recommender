@@ -126,6 +126,7 @@ func TestEvaluate(t *testing.T) {
 		p.Spec.Match.Any[0].Namespaces = append(p.Spec.Match.Any[0].Namespaces, "other")
 	})
 	renamedPolicy := source(func(p *kyvernov2.PolicyException) { p.Spec.Exceptions[1].PolicyName = "renamed" })
+	skipped := source(func(p *kyvernov2.PolicyException) { p.Labels = map[string]string{SkipLabel: "team"} })
 	// "default/cilium" sorts before "giantswarm/cilium" and shares its bridge name.
 	lower := func() *kyvernov2.PolicyException { return inNamespace(source(nil), "default") }
 	cases := []struct {
@@ -165,8 +166,12 @@ func TestEvaluate(t *testing.T) {
 			wantState: StateDrifted, wantReason: ReasonRuleNames, wantWrite: true},
 		{name: "unsupported with own bridge deletes it", src: unsupportedSource(), objects: with(sourcePolicies(), written),
 			wantState: StateUnsupported, wantReason: ReasonSelector, wantDelete: true},
-		{name: "skipped", src: source(func(p *kyvernov2.PolicyException) { p.Labels = map[string]string{SkipLabel: "team"} }),
-			objects: with(sourcePolicies(), written), wantState: StateSkipped, wantReason: ReasonGiantSwarmOwned},
+		{name: "skipped without bridge", src: skipped, objects: sourcePolicies(),
+			wantState: StateSkipped, wantReason: ReasonGiantSwarmOwned},
+		{name: "skipped with own bridge deletes it", src: skipped, objects: with(sourcePolicies(), written),
+			wantState: StateSkipped, wantReason: ReasonGiantSwarmOwned, wantDelete: true},
+		{name: "skipped leaves another object of that name alone", src: skipped,
+			objects: with(sourcePolicies(), handWrittenBridgeFor(exact)), wantState: StateSkipped, wantReason: ReasonGiantSwarmOwned},
 		{name: "lower-sorting exact source claims the name while no bridge exists", src: exact,
 			objects: with(sourcePolicies(), lower()), wantState: StateCollision, wantReason: ReasonNameTaken},
 		{name: "lowest-sorting source writes the bridge", src: lower(), objects: with(sourcePolicies(), exact),
