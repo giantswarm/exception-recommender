@@ -51,21 +51,40 @@ func Narrow(bridge policyAPI.PolicyExceptionSpec, src *kyvernov2.PolicyException
 	return narrowed, removed, nil
 }
 
-// SourceRestrictionsCover decides whether restrictions of src that a bridge cannot express still
-// let filter cover a bridge entry: conditions, podSecurity, and the filter's subjects, roles,
-// clusterRoles, selector, namespaceSelector, annotations and operations. It is strict: any such
-// restriction means the filter covers nothing, because the bridge would exempt requests the
-// source does not. Partial ruleNames are checked per policy by policyCovered.
-func SourceRestrictionsCover(spec kyvernov2.PolicyExceptionSpec, filter kyvernov1.ResourceFilter) bool {
-	return spec.Conditions == nil && len(spec.PodSecurity) == 0 &&
-		len(filter.Subjects) == 0 && len(filter.Roles) == 0 && len(filter.ClusterRoles) == 0 &&
-		filter.Selector == nil && filter.NamespaceSelector == nil &&
-		len(filter.Annotations) == 0 && len(filter.Operations) == 0
+// SourceRestrictionsCover decides whether a bridge entry is still covered when the source restricts
+// it in ways a bridge cannot express. restrictions names them, with the reasons Translate uses:
+// conditions, pod_security, subjects, roles, cluster_roles, selector, namespace_selector,
+// annotations, operations, and rule_names for ruleNames that do not cover every rule of a policy.
+// It is strict: any restriction means not covered, because the bridge would exempt requests the
+// source does not.
+func SourceRestrictionsCover(restrictions []string) bool {
+	return len(restrictions) == 0
+}
+
+// filterRestrictions returns the restrictions of spec and filter that a bridge cannot express.
+func filterRestrictions(spec kyvernov2.PolicyExceptionSpec, filter kyvernov1.ResourceFilter) []string {
+	var restrictions []string
+	add := func(present bool, reason string) {
+		if present {
+			restrictions = append(restrictions, reason)
+		}
+	}
+	add(spec.Conditions != nil, ReasonConditions)
+	add(len(spec.PodSecurity) > 0, ReasonPodSecurity)
+	add(len(filter.Subjects) > 0, ReasonSubjects)
+	add(len(filter.Roles) > 0, ReasonRoles)
+	add(len(filter.ClusterRoles) > 0, ReasonClusterRoles)
+	add(filter.Selector != nil, ReasonSelector)
+	add(filter.NamespaceSelector != nil, ReasonNamespaceSelector)
+	add(len(filter.Annotations) > 0, ReasonAnnotations)
+	add(len(filter.Operations) > 0, ReasonOperations)
+	return restrictions
 }
 
 // policyCovered reports whether src still exempts every rule of policy: it lists the policy and its
 // ruleNames, over all of its exceptions for that policy, cover every rule, as Translate checks them.
-// A listed policy that does not exist counts as covered.
+// Partial ruleNames are decided by SourceRestrictionsCover. A listed policy that does not exist
+// counts as covered.
 func policyCovered(policy string, src *kyvernov2.PolicyException, lookup RuleLookup, cronJobTarget bool) (bool, error) {
 	var ruleNames []string
 	listed := false
@@ -87,8 +106,10 @@ func policyCovered(policy string, src *kyvernov2.PolicyException, lookup RuleLoo
 		return false, err
 	case !found:
 		return true, nil
+	case coversRules(ruleNames, rules, cronJobTarget):
+		return true, nil
 	default:
-		return coversRules(ruleNames, rules, cronJobTarget), nil
+		return SourceRestrictionsCover([]string{ReasonRuleNames}), nil
 	}
 }
 
@@ -145,7 +166,7 @@ func filtersCover(filters kyvernov1.ResourceFilters, all bool, spec kyvernov2.Po
 }
 
 func filterCovers(f kyvernov1.ResourceFilter, spec kyvernov2.PolicyExceptionSpec, kind, namespace, name string) bool {
-	if !SourceRestrictionsCover(spec, f) {
+	if !SourceRestrictionsCover(filterRestrictions(spec, f)) {
 		return false
 	}
 	if !slices.ContainsFunc(f.Kinds, func(k string) bool { return kindCovers(k, kind) }) {

@@ -279,21 +279,27 @@ func splitRules(p *kyvernov2.PolicyException) {
 }
 
 func TestSourceRestrictionsCover(t *testing.T) {
+	assert.True(t, SourceRestrictionsCover(nil))
+	assert.False(t, SourceRestrictionsCover([]string{ReasonSubjects}), "strict: a restriction is never covered")
+	assert.False(t, SourceRestrictionsCover([]string{ReasonRuleNames}), "strict: partial ruleNames are never covered")
+}
+
+func TestFilterRestrictions(t *testing.T) {
 	cases := map[string]struct {
 		spec   func(*kyvernov2.PolicyExceptionSpec)
 		filter func(*kyvernov1.ResourceFilter)
-		want   bool
+		want   string
 	}{
-		"no restriction":    {want: true},
-		"conditions":        {spec: func(s *kyvernov2.PolicyExceptionSpec) { s.Conditions = &kyvernov2.AnyAllConditions{} }},
-		"pod security":      {spec: func(s *kyvernov2.PolicyExceptionSpec) { s.PodSecurity = make([]kyvernov1.PodSecurityStandard, 1) }},
-		"subjects":          {filter: func(f *kyvernov1.ResourceFilter) { f.Subjects = make([]rbacv1.Subject, 1) }},
-		"roles":             {filter: func(f *kyvernov1.ResourceFilter) { f.Roles = []string{"r"} }},
-		"cluster roles":     {filter: func(f *kyvernov1.ResourceFilter) { f.ClusterRoles = []string{"r"} }},
-		"selector":          {filter: func(f *kyvernov1.ResourceFilter) { f.Selector = &metav1.LabelSelector{} }},
-		"namespaceSelector": {filter: func(f *kyvernov1.ResourceFilter) { f.NamespaceSelector = &metav1.LabelSelector{} }},
-		"annotations":       {filter: func(f *kyvernov1.ResourceFilter) { f.Annotations = map[string]string{"a": "b"} }},
-		"operations":        {filter: func(f *kyvernov1.ResourceFilter) { f.Operations = make([]kyvernov1.AdmissionOperation, 1) }},
+		"no restriction":    {},
+		"conditions":        {spec: func(s *kyvernov2.PolicyExceptionSpec) { s.Conditions = &kyvernov2.AnyAllConditions{} }, want: ReasonConditions},
+		"pod security":      {spec: func(s *kyvernov2.PolicyExceptionSpec) { s.PodSecurity = make([]kyvernov1.PodSecurityStandard, 1) }, want: ReasonPodSecurity},
+		"subjects":          {filter: func(f *kyvernov1.ResourceFilter) { f.Subjects = make([]rbacv1.Subject, 1) }, want: ReasonSubjects},
+		"roles":             {filter: func(f *kyvernov1.ResourceFilter) { f.Roles = []string{"r"} }, want: ReasonRoles},
+		"cluster roles":     {filter: func(f *kyvernov1.ResourceFilter) { f.ClusterRoles = []string{"r"} }, want: ReasonClusterRoles},
+		"selector":          {filter: func(f *kyvernov1.ResourceFilter) { f.Selector = &metav1.LabelSelector{} }, want: ReasonSelector},
+		"namespaceSelector": {filter: func(f *kyvernov1.ResourceFilter) { f.NamespaceSelector = &metav1.LabelSelector{} }, want: ReasonNamespaceSelector},
+		"annotations":       {filter: func(f *kyvernov1.ResourceFilter) { f.Annotations = map[string]string{"a": "b"} }, want: ReasonAnnotations},
+		"operations":        {filter: func(f *kyvernov1.ResourceFilter) { f.Operations = make([]kyvernov1.AdmissionOperation, 1) }, want: ReasonOperations},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -308,10 +314,14 @@ func TestSourceRestrictionsCover(t *testing.T) {
 			}
 
 			// act
-			got := SourceRestrictionsCover(spec, f)
+			got := filterRestrictions(spec, f)
 
 			// assert
-			assert.Equal(t, tc.want, got)
+			if tc.want == "" {
+				assert.Empty(t, got)
+			} else {
+				assert.Equal(t, []string{tc.want}, got)
+			}
 		})
 	}
 }
