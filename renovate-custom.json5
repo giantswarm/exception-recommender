@@ -1,2 +1,12 @@
 // Repo-owned Renovate overrides. Edit this file; devctl preserves it.
-{}
+{
+  packageRules: [
+    {
+      description: 'Kyverno 1.20 removes the legacy kyverno.io/v1 and v2 Go types and pkg/autogen that the migration bridges need.',
+      matchPackageNames: [
+        'github.com/kyverno/kyverno',
+      ],
+      allowedVersions: '<1.20.0',
+    },
+  ],
+}
