@@ -53,6 +53,31 @@ spec:
 
 **Note:** This requires to have [kyverno-policy-operator](https://github.com/giantswarm/kyverno-policy-operator/) installed
 
+## Migration bridges
+
+Kyverno 1.20 removes the legacy `kyverno.io` PolicyException. While clusters move to CEL policies,
+exception-recommender bridges existing legacy exceptions by default. Turn it off with
+`--enable-migration-bridges=false` (Helm `migrationBridges.enabled`, default `true`) where ER runs
+for another reason and bridging is not wanted. security-bundle and the app collections keep ER itself
+off (`enabled: false`), so turning ER on for a cluster is what starts bridging its legacy exceptions.
+
+Bridges need three CRDs: `kyverno.io/v2` PolicyException, `kyverno.io/v1` ClusterPolicy and
+`policy.giantswarm.io/v1alpha1` PolicyException. ER checks for them at startup. If any is missing, it
+logs the missing ones at Info and runs without bridges: no bridge controller, resync or migration
+metrics, and existing bridges are left in place. ER stays healthy and checks again every minute
+(logged at debug level). Once every CRD is served, it logs "migration bridge CRDs are now available,
+restarting to enable bridges" and exits, so the pod restarts with bridges on.
+
+Each bridge is a Giant Swarm PolicyException `<name>-migrated` in `--bridge-namespace` (Helm
+`migrationBridges.namespace`, default `policy-exceptions`, which must already exist). A bridge never
+exempts more than its source at admission, and carries a `Migrated` condition and a
+`policy.giantswarm.io/migration` label. [docs/migration-bridges.md](docs/migration-bridges.md)
+describes the bridges, the migration states and metrics, what happens when a source drifts, and the
+check to pass before upgrading to Kyverno 1.20.
+
+The older PolicyReport to AutomatedException flow only runs with `--enable-automated-exceptions`
+(Helm `recommender.enableAutomatedExceptions`, default `false`).
+
 ## Installing
 
 There are several ways to install this app onto a workload cluster.

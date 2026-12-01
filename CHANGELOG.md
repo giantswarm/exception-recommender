@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Migration bridges (`--enable-migration-bridges`, Helm `migrationBridges.enabled`, default `true`): write a Giant Swarm PolicyException `<name>-migrated` per legacy `kyverno.io/v2` PolicyException, never exempting more than the source; removed with the source. Adds migration metrics and a PodMonitor. [docs/migration-bridges.md](docs/migration-bridges.md) has the Kyverno 1.20 upgrade check. [#319](https://github.com/giantswarm/exception-recommender/pull/319)
+  - Each bridge gets a `Migrated` condition and a `policy.giantswarm.io/migration` label (`exact`, `lossy`, `drifted`).
+  - A drifted source keeps its bridge only while it still covers it; otherwise the bridge is narrowed or deleted.
+  - Sources with `spec.background: false` are bridged; those labelled `application.giantswarm.io/team` are skipped and lose any bridge.
+  - security-bundle and the app collections keep ER itself off (`enabled: false`).
+- Skip migration bridges, with an Info log naming the missing CRDs, when the API server lacks `kyverno.io/v2` PolicyException, `kyverno.io/v1` ClusterPolicy or `policy.giantswarm.io/v1alpha1` PolicyException, instead of failing to start; ER checks every minute and restarts once they are served.
+
 ### Fixed
 
 - Run the cleanup hook Job with its own hook ServiceAccount, RBAC and network policy instead of the chart's main ServiceAccount, which does not exist after an install fails in its pre-install hooks. Uninstalling such a release (as Flux does to remediate a failed install) left it stuck in the `uninstalling` state. The Job also succeeds when the `PolicyExceptionDraft` CRD is not installed.
@@ -14,7 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Start the PolicyReport and PolicyManifest controllers only with `--enable-automated-exceptions` (Helm `recommender.enableAutomatedExceptions`, default `false`).
 - Regenerate values.schema.json for the strict schema configuration.
+- Log at info level in JSON by default; use `--zap-log-level=debug` for debug output or `--zap-devel` for the previous console format.
 - Use the multi-arch `docker-kubectl` image `1.36.4` (was the amd64-only `1.32.0`) for the CRD install and cleanup hook Jobs, so they also run on arm64 nodes.
 
 ### Fixed
