@@ -324,18 +324,37 @@ func TestReconcileSkipsGiantSwarmOwnedSource(t *testing.T) {
 	assertNoBridge(t, c, "bridged a Giant Swarm-owned source")
 }
 
-// The ClusterPolicy was replaced by a ValidatingPolicy of the same name: ruleNames are not checked,
-// so even a source that was lossy against the ClusterPolicy is bridged.
-func TestReconcileBridgesThroughCELPolicy(t *testing.T) {
+// Only a ValidatingPolicy has the name, so ruleNames cannot be checked: a source naming some rules
+// gets no new bridge.
+func TestReconcileNoNewBridgeThroughCELPolicyWithPartialRuleNames(t *testing.T) {
 	// arrange
-	c := newClient(t, &policiesv1.ValidatingPolicy{ObjectMeta: metav1.ObjectMeta{Name: testPolicyName}}, lossySource())
+	c := newClient(t, &policiesv1.ValidatingPolicy{ObjectMeta: metav1.ObjectMeta{Name: testPolicyName}}, exactSource())
 
 	// act
 	err := reconcileSource(t, newReconciler(c, c))
 
 	// assert
 	require.NoError(t, err)
-	assert.Equal(t, []string{testPolicyName}, requireBridge(t, c).Spec.Policies)
+	assertNoBridge(t, c, "bridged partial ruleNames of a CEL-only policy")
+}
+
+// The ClusterPolicy was replaced by a ValidatingPolicy of the same name after the source was
+// bridged: the bridge spec stays as written.
+func TestReconcileKeepsBridgeWhenClusterPolicyReplacedByCELPolicy(t *testing.T) {
+	// arrange
+	c := newClient(t, &policiesv1.ValidatingPolicy{ObjectMeta: metav1.ObjectMeta{Name: testPolicyName}},
+		exactSource(), writtenBridgeOf(t, exactSource()), legacyCRD())
+	before := requireBridge(t, c)
+
+	// act
+	err := reconcileSource(t, newReconciler(c, c))
+
+	// assert
+	require.NoError(t, err)
+	after := requireBridge(t, c)
+	assert.Equal(t, before.Spec, after.Spec)
+	assert.Equal(t, before.Generation, after.Generation)
+	assert.Equal(t, policyAPI.MigrationLabelExact, after.Labels[policyAPI.MigrationLabel])
 }
 
 func TestReconcileWritesNothingWithoutAnyPolicy(t *testing.T) {
@@ -488,7 +507,8 @@ func TestReconcileKeepsBridgeRecreatedBeforeDelete(t *testing.T) {
 	assert.Zero(t, removed(), "bridges_removed_total grew")
 }
 
-// Neither a ClusterPolicy nor a CEL policy of that name exists any more: the bridge stays as written.
+// Neither a ClusterPolicy nor a CEL policy of that name exists any more: the bridge spec stays as
+// written, and its condition is set.
 func TestReconcileKeepsBridgeWhenPolicyGone(t *testing.T) {
 	// arrange
 	c := newClient(t, exactSource(), writtenBridgeOf(t, exactSource()))
@@ -499,7 +519,10 @@ func TestReconcileKeepsBridgeWhenPolicyGone(t *testing.T) {
 
 	// assert
 	require.NoError(t, err)
-	assertBridgeUnchanged(t, c, before)
+	after := requireBridge(t, c)
+	assert.Equal(t, before.Spec, after.Spec)
+	assert.Equal(t, before.Generation, after.Generation)
+	requireCondition(t, after, metav1.ConditionTrue, policyAPI.ReasonMigrationExact)
 }
 
 // Evaluate saw no bridge; by the time the bridge is written, someone else created that name.

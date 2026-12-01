@@ -31,11 +31,27 @@ const (
 )
 
 // rules is a RuleLookup backed by a map; a missing key is a policy that does not exist, and a nil
-// value a CEL policy, which has no rules.
+// value a CEL policy, which has no rules. Rules named "autogen-" are generated, unless written as
+// "written-autogen-".
 func rules(policies map[string][]string) RuleLookup {
-	return func(name string) ([]string, bool, error) {
-		r, ok := policies[name]
-		return r, ok, nil
+	return func(name string) (Policy, error) {
+		names, ok := policies[name]
+		switch {
+		case !ok:
+			return Policy{}, nil
+		case names == nil:
+			return Policy{Kind: PolicyCEL}, nil
+		}
+		policy := Policy{Kind: PolicyClusterPolicy}
+		for _, n := range names {
+			// "written-<name>" is a rule called <name> written in the policy's spec.
+			if written, ok := strings.CutPrefix(n, "written-"); ok {
+				policy.Rules = append(policy.Rules, Rule{Name: written})
+				continue
+			}
+			policy.Rules = append(policy.Rules, Rule{Name: n, Generated: strings.HasPrefix(n, "autogen-")})
+		}
+		return policy, nil
 	}
 }
 
@@ -44,7 +60,7 @@ var clusterPolicies = rules(map[string][]string{
 	hostPathPolicy: {hostPathRule, hostPathAutogenRule, "autogen-cronjob-host-path"},
 })
 
-// celPolicies has ValidatingPolicies of the same names and no ClusterPolicies.
+// celOnly has ValidatingPolicies of the same names and no ClusterPolicies.
 var celOnly = rules(map[string][]string{nonrootPolicy: nil, hostPathPolicy: nil})
 
 func filter(kinds ...string) kyvernov1.ResourceFilter {
@@ -138,10 +154,22 @@ func TestTranslateStates(t *testing.T) {
 		{name: "a group/version wildcard kind that cannot be CronJob does not need autogen-cronjob rules", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.Any = kyvernov1.ResourceFilters{filter("apps/v1/*Set")}
 		}},
-		{name: "CEL policy without ClusterPolicy is exact", lookup: celOnly},
-		{name: "CEL policy without ClusterPolicy ignores rule names", lookup: celOnly, mutate: func(p *kyvernov2.PolicyException) {
-			p.Spec.Exceptions[0].RuleNames = nil
+		// A CEL policy has no rules to check: only "*" proves the source exempts the whole policy.
+		{name: "CEL policy without ClusterPolicy and partial rule names is lossy", lookup: celOnly,
+			wantState: StateLossy, wantReason: ReasonRuleNames},
+		{name: "CEL policy without ClusterPolicy and all rules is exact", lookup: celOnly, mutate: func(p *kyvernov2.PolicyException) {
+			for i := range p.Spec.Exceptions {
+				p.Spec.Exceptions[i].RuleNames = []string{"*"}
+			}
 		}},
+		{name: "rule names are the union over entries naming the policy", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Exceptions[0].RuleNames = []string{nonrootRule}
+			p.Spec.Exceptions = append(p.Spec.Exceptions, kyvernov2.Exception{PolicyName: nonrootPolicy, RuleNames: []string{nonrootAutogenRule}})
+		}},
+		{name: "a written autogen-cronjob rule must be covered", lookup: rules(map[string][]string{
+			nonrootPolicy:  {nonrootRule, nonrootAutogenRule},
+			hostPathPolicy: {hostPathRule, hostPathAutogenRule, "written-autogen-cronjob-host-path"},
+		}), wantState: StateLossy, wantReason: ReasonRuleNames},
 		{name: "neither ClusterPolicy nor CEL policy is pending", lookup: rules(nil),
 			wantState: StatePending, wantReason: ReasonPolicyNotFound},
 		{name: "missing policy then lossy rules is lossy, not pending", lookup: rules(map[string][]string{
@@ -271,7 +299,7 @@ func TestTranslateKindFormats(t *testing.T) {
 
 func TestTranslateLookupError(t *testing.T) {
 	// arrange
-	failingLookup := func(string) ([]string, bool, error) { return nil, false, testsupport.ErrBoom }
+	failingLookup := func(string) (Policy, error) { return Policy{}, testsupport.ErrBoom }
 
 	// act
 	_, err := Translate(source(nil), failingLookup)

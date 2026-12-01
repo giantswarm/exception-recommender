@@ -138,8 +138,8 @@ func bridgeOf(src *kyvernov2.PolicyException) *policyAPI.PolicyException {
 // against nonrootPolicy.
 func writtenBridgeOf(t *testing.T, src *kyvernov2.PolicyException) *policyAPI.PolicyException {
 	t.Helper()
-	lookup := func(string) ([]string, bool, error) {
-		return []string{ruleRunAsNonRoot, ruleRunAsNonRootAutogen}, true, nil
+	lookup := func(string) (migration.Policy, error) {
+		return migration.Policy{Kind: migration.PolicyClusterPolicy, Rules: []migration.Rule{{Name: ruleRunAsNonRoot}, {Name: ruleRunAsNonRootAutogen}}}, nil
 	}
 	translation, err := migration.Translate(src, lookup)
 	require.NoError(t, err)

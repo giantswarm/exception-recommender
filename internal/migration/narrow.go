@@ -83,30 +83,25 @@ func filterRestrictions(spec kyvernov2.PolicyExceptionSpec, filter kyvernov1.Res
 
 // policyCovered reports whether src still exempts every rule of policy: it lists the policy and its
 // ruleNames, over all of its exceptions for that policy, cover every rule, as Translate checks them.
-// Partial ruleNames are decided by SourceRestrictionsCover. A listed policy that does not exist
-// counts as covered.
+// Partial ruleNames are decided by SourceRestrictionsCover. A listed policy that does not exist, or
+// exists only as a CEL policy, counts as covered.
 func policyCovered(policy string, src *kyvernov2.PolicyException, lookup RuleLookup, cronJobTarget bool) (bool, error) {
-	var ruleNames []string
-	listed := false
-	for _, exception := range src.Spec.Exceptions {
-		if exception.PolicyName == policy {
-			listed = true
-			ruleNames = append(ruleNames, exception.RuleNames...)
-		}
-	}
-	if !listed {
+	if !slices.ContainsFunc(src.Spec.Exceptions, func(e kyvernov2.Exception) bool { return e.PolicyName == policy }) {
 		return false, nil
 	}
+	ruleNames := ruleNamesOf(src, policy)
 	if slices.Contains(ruleNames, "*") {
 		return true, nil
 	}
-	rules, found, err := lookup(policy)
+	found, err := lookup(policy)
 	switch {
 	case err != nil:
 		return false, err
-	case !found:
+	case found.Kind != PolicyClusterPolicy:
+		// No rules to check: a missing policy exempts nothing now, and a CEL policy has no rules.
+		// The bridge was checked against the ClusterPolicy when it was written.
 		return true, nil
-	case coversRules(ruleNames, rules, cronJobTarget):
+	case coversRules(ruleNames, found.Rules, cronJobTarget):
 		return true, nil
 	default:
 		return SourceRestrictionsCover([]string{ReasonRuleNames}), nil

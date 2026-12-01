@@ -41,11 +41,35 @@ const (
 	ReasonGiantSwarmOwned = "giantswarm_owned"
 )
 
-// RuleLookup returns the rules that ruleNames must cover for the policy called name: the rules of the
-// ClusterPolicy, including autogen rules, or none when only a CEL policy (ValidatingPolicy,
-// MutatingPolicy or ImageValidatingPolicy) has that name, because CEL policies have no rules.
-// found is false when neither exists.
-type RuleLookup func(name string) (rules []string, found bool, err error)
+// PolicyKind says what a policy name refers to.
+type PolicyKind int
+
+const (
+	// PolicyMissing means neither a ClusterPolicy nor a CEL policy has the name.
+	PolicyMissing PolicyKind = iota
+	// PolicyClusterPolicy means a ClusterPolicy has the name; its rules are known.
+	PolicyClusterPolicy
+	// PolicyCEL means only a CEL policy (ValidatingPolicy, MutatingPolicy or ImageValidatingPolicy)
+	// has the name. CEL policies have no rules, so ruleNames other than "*" cannot be checked.
+	PolicyCEL
+)
+
+// Rule is a rule of a ClusterPolicy. Generated is true for autogen rules that are not in the
+// policy's spec.
+type Rule struct {
+	Name      string
+	Generated bool
+}
+
+// Policy is what a RuleLookup found for a policy name.
+type Policy struct {
+	Kind  PolicyKind
+	Rules []Rule
+}
+
+// RuleLookup returns the policy called name: the rules that ruleNames must cover for a
+// ClusterPolicy, autogen rules included, or only its kind.
+type RuleLookup func(name string) (Policy, error)
 
 // Translation is the result of translating one legacy PolicyException.
 type Translation struct {
@@ -53,8 +77,23 @@ type Translation struct {
 	// StatePending, and Reason says why.
 	State  string
 	Reason string
-	// Spec is the bridge spec. It is only complete when State is empty or StatePending.
+	// Spec is the bridge spec. It is only complete when State is empty or StatePending, or when
+	// RulesUnknown is true.
 	Spec policyAPI.PolicyExceptionSpec
+	// RulesUnknown is true when the translation is lossy only because a policy exists only as a
+	// CEL policy and the source names some of its rules: ruleNames cannot be checked.
+	RulesUnknown bool
+}
+
+// ruleNamesOf returns the ruleNames of every exception entry of src that names policy.
+func ruleNamesOf(src *kyvernov2.PolicyException, policy string) []string {
+	var ruleNames []string
+	for _, exception := range src.Spec.Exceptions {
+		if exception.PolicyName == policy {
+			ruleNames = append(ruleNames, exception.RuleNames...)
+		}
+	}
+	return ruleNames
 }
 
 // Translate turns a legacy PolicyException into a Giant Swarm PolicyException spec. The result is
@@ -83,24 +122,35 @@ func Translate(src *kyvernov2.PolicyException, lookup RuleLookup) (Translation, 
 		}
 	}
 
-	pending := false
-	for _, exception := range src.Spec.Exceptions {
-		if slices.Contains(exception.RuleNames, "*") {
+	// Kyverno exempts a rule when any exception entry naming the policy lists it, so ruleNames are
+	// checked per policy, over all of its entries.
+	pending, rulesUnknown := false, false
+	for _, policyName := range spec.Policies {
+		ruleNames := ruleNamesOf(src, policyName)
+		if slices.Contains(ruleNames, "*") {
 			continue
 		}
-		rules, found, err := lookup(exception.PolicyName)
+		policy, err := lookup(policyName)
 		if err != nil {
 			return Translation{}, err
 		}
-		if !found {
+		switch policy.Kind {
+		case PolicyMissing:
 			pending = true
-			continue
-		}
-		if !coversRules(exception.RuleNames, rules, mayMatchCronJob(spec.Targets)) {
-			return Translation{State: StateLossy, Reason: ReasonRuleNames, Spec: spec}, nil
+		case PolicyCEL:
+			// No rules to check ruleNames against; a CEL exception would exempt the whole policy.
+			rulesUnknown = true
+		default:
+			if !coversRules(ruleNames, policy.Rules, mayMatchCronJob(spec.Targets)) {
+				return Translation{State: StateLossy, Reason: ReasonRuleNames, Spec: spec}, nil
+			}
 		}
 	}
-	// lossy/unsupported outrank pending: a lossy exception above already returned before reaching here.
+	// A ClusterPolicy whose rules are not covered returned above: it outranks the checks that could
+	// not be made.
+	if rulesUnknown {
+		return Translation{State: StateLossy, Reason: ReasonRuleNames, Spec: spec, RulesUnknown: true}, nil
+	}
 	if pending {
 		return Translation{State: StatePending, Reason: ReasonPolicyNotFound, Spec: spec}, nil
 	}
@@ -181,14 +231,15 @@ func supportedKind(kind string) bool {
 	return plain != "" && subresource == ""
 }
 
-// coversRules reports whether ruleNames exempt every rule. "autogen-cronjob-" rules only apply to
-// CronJobs, so they may be left out unless a target is a CronJob.
-func coversRules(ruleNames, rules []string, cronJobTarget bool) bool {
+// coversRules reports whether ruleNames exempt every rule. Generated "autogen-cronjob-" rules only
+// apply to CronJobs, so they may be left out unless a target is a CronJob; a rule of that name
+// written in the policy's spec is always checked.
+func coversRules(ruleNames []string, rules []Rule, cronJobTarget bool) bool {
 	for _, rule := range rules {
-		if !cronJobTarget && strings.HasPrefix(rule, "autogen-cronjob-") {
+		if !cronJobTarget && rule.Generated && strings.HasPrefix(rule.Name, "autogen-cronjob-") {
 			continue
 		}
-		if !slices.ContainsFunc(ruleNames, func(pattern string) bool { return wildcard.Match(pattern, rule) }) {
+		if !slices.ContainsFunc(ruleNames, func(pattern string) bool { return wildcard.Match(pattern, rule.Name) }) {
 			return false
 		}
 	}

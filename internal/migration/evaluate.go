@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	policyAPI "github.com/giantswarm/policy-api/api/v1alpha1"
@@ -70,6 +71,13 @@ func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src 
 	owned := status.OwnsBridge(src)
 
 	switch {
+	case rulesUnchecked(translation) && owned && equality.Semantic.DeepEqual(status.Bridge.Spec, translation.Spec):
+		// The ClusterPolicy is gone, or replaced by a CEL policy, so ruleNames cannot be checked, and
+		// the source did not change since the bridge was written: it was exact then. Its spec is
+		// kept; the label and condition follow the source.
+		status.State, status.Reason, status.Write = StateMigrated, "", true
+		status.Spec = status.Bridge.Spec
+		setExact(src, &status)
 	case translation.State == StateUnsupported || translation.State == StateLossy:
 		if owned {
 			return drifted(src, status, translation, lookup)
@@ -77,12 +85,6 @@ func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src 
 	case status.Bridge != nil && !owned:
 		status.State, status.Reason = StateCollision, ReasonNameTaken
 	case translation.State == StatePending && owned:
-		if equality.Semantic.DeepEqual(status.Bridge.Spec, translation.Spec) {
-			// Neither a ClusterPolicy nor a CEL policy of that name exists any more, and the source
-			// did not change since the bridge was written. The bridge stays as it is.
-			status.State, status.Reason = StateMigrated, ""
-			return status, nil
-		}
 		return drifted(src, status, translation, lookup)
 	case translation.State == StatePending:
 		// Nothing to check ruleNames against, and no policy to exempt; write nothing.
@@ -123,6 +125,12 @@ func getBridge(ctx context.Context, c client.Reader, bridgeNamespace string, src
 		logger.Error(err, "unable to get bridge", "bridge", BridgeName(src))
 		return nil, err
 	}
+}
+
+// rulesUnchecked reports whether translation is not exact only because a policy is missing or exists
+// only as a CEL policy, so ruleNames could not be checked.
+func rulesUnchecked(translation Translation) bool {
+	return translation.State == StatePending || translation.RulesUnknown
 }
 
 // setExact sets the label and condition of a bridge that translates src exactly. A source that
@@ -208,37 +216,38 @@ func CELPolicies() []client.Object {
 }
 
 // PolicyRules returns a RuleLookup that reads policies through c: the ClusterPolicy's rules,
-// autogen rules included, or no rules when only a CEL policy of that name exists.
+// autogen rules included, or that only a CEL policy of that name exists.
 func PolicyRules(ctx context.Context, c client.Reader) RuleLookup {
 	logger := log.FromContext(ctx)
-	return func(name string) ([]string, bool, error) {
+	return func(name string) (Policy, error) {
 		key := types.NamespacedName{Name: name}
 		var policy kyvernov1.ClusterPolicy
 		if err := c.Get(ctx, key, &policy); err == nil {
 			// Compute the autogen rules as Kyverno's engine does, rather than read them from the
 			// status, which Kyverno fills in asynchronously.
-			var rules []string
+			result := Policy{Kind: PolicyClusterPolicy}
 			for _, rule := range autogen.Default.ComputeRules(&policy, "") {
-				rules = append(rules, rule.Name)
+				written := slices.ContainsFunc(policy.Spec.Rules, func(r kyvernov1.Rule) bool { return r.Name == rule.Name })
+				result.Rules = append(result.Rules, Rule{Name: rule.Name, Generated: !written})
 			}
-			logger.V(1).Info("ClusterPolicy rules", "policy", name, "rules", rules)
-			return rules, true, nil
+			logger.V(1).Info("ClusterPolicy rules", "policy", name, "rules", result.Rules)
+			return result, nil
 		} else if !notFound(err) {
 			logger.Error(err, "unable to get ClusterPolicy", "policy", name)
-			return nil, false, err
+			return Policy{}, err
 		}
 
 		for _, obj := range CELPolicies() {
 			if err := c.Get(ctx, key, obj); err == nil {
 				logger.V(1).Info("no ClusterPolicy, found a CEL policy with no rules to check", "policy", name, "type", fmt.Sprintf("%T", obj))
-				return nil, true, nil
+				return Policy{Kind: PolicyCEL}, nil
 			} else if !notFound(err) {
 				logger.Error(err, "unable to get CEL policy", "policy", name, "type", fmt.Sprintf("%T", obj))
-				return nil, false, err
+				return Policy{}, err
 			}
 		}
 		logger.V(1).Info("neither a ClusterPolicy nor a CEL policy found", "policy", name)
-		return nil, false, nil
+		return Policy{}, nil
 	}
 }
 

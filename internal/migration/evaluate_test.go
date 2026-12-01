@@ -127,6 +127,11 @@ func TestEvaluate(t *testing.T) {
 	})
 	renamedPolicy := source(func(p *kyvernov2.PolicyException) { p.Spec.Exceptions[1].PolicyName = "renamed" })
 	skipped := source(func(p *kyvernov2.PolicyException) { p.Labels = map[string]string{SkipLabel: "team"} })
+	allRules := source(func(p *kyvernov2.PolicyException) {
+		for i := range p.Spec.Exceptions {
+			p.Spec.Exceptions[i].RuleNames = []string{"*"}
+		}
+	})
 	// "default/cilium" sorts before "giantswarm/cilium" and shares its bridge name.
 	lower := func() *kyvernov2.PolicyException { return inNamespace(source(nil), "default") }
 	cases := []struct {
@@ -147,12 +152,16 @@ func TestEvaluate(t *testing.T) {
 		{name: "name taken by the bridge of a source in another namespace", src: exact,
 			objects:   with(sourcePolicies(), bridgeOf(inNamespace(source(nil), "other"))),
 			wantState: StateCollision, wantReason: ReasonNameTaken},
-		{name: "ClusterPolicy gone, ValidatingPolicy present, no bridge", src: exact, objects: sourceCELPolicies(),
+		// Partial ruleNames cannot be checked against a CEL policy: no new bridge.
+		{name: "only a ValidatingPolicy, partial rule names, no bridge", src: exact, objects: sourceCELPolicies(),
+			wantState: StateLossy, wantReason: ReasonRuleNames},
+		{name: "only a ValidatingPolicy, all rules, no bridge", src: allRules, objects: sourceCELPolicies(),
 			wantState: StatePending, wantReason: ReasonBridgeMissing, wantWrite: true},
-		{name: "ClusterPolicy gone, ValidatingPolicy present, own bridge", src: exact,
-			objects: with(sourceCELPolicies(), bridgeOf(exact)), wantState: StateMigrated, wantWrite: true},
+		// The bridge was exact against the ClusterPolicy that a ValidatingPolicy replaced: kept as is.
+		{name: "ClusterPolicy replaced by a ValidatingPolicy keeps the unchanged bridge", src: exact,
+			objects: with(sourceCELPolicies(), written), wantState: StateMigrated, wantWrite: true},
 		{name: "neither policy exists keeps the unchanged bridge", src: exact, objects: with(nil, written),
-			wantState: StateMigrated},
+			wantState: StateMigrated, wantWrite: true},
 		{name: "neither policy exists, source edited but still covering the bridge", src: otherNamespace,
 			objects: with(nil, written), wantState: StateDrifted, wantReason: ReasonPolicyNotFound, wantWrite: true},
 		{name: "neither policy exists, source edited to name another policy", src: renamedPolicy,
@@ -282,6 +291,50 @@ func TestEvaluateDriftKeepsCoveredBridgeAndMessage(t *testing.T) {
 	assert.Equal(t, "earlier narrowing", got.Condition.Message)
 }
 
+// The policy is gone or replaced by a CEL policy and the source did not change: the spec stays, and
+// the label and condition follow the source, here one that now applies only at admission.
+func TestEvaluateUncheckedBridgeKeepsSpecRefreshesLabel(t *testing.T) {
+	for name, objects := range map[string][]client.Object{
+		"policy gone":              nil,
+		"replaced by a CEL policy": sourceCELPolicies(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			// arrange
+			bridge := writtenBridge(t)
+			c := newClient(t, with(objects, bridge)...)
+			src := source(func(p *kyvernov2.PolicyException) { p.Spec.Background = ptr.To(false) })
+
+			// act
+			got, err := Evaluate(context.Background(), c, bridgeNamespace, src)
+
+			// assert
+			require.NoError(t, err)
+			assert.True(t, got.Write)
+			assert.Equal(t, bridge.Spec, got.Spec)
+			assert.Equal(t, StateMigrated, got.State)
+			assert.Equal(t, ReasonBackgroundScan, got.Reason)
+			assert.Equal(t, policyAPI.MigrationLabelLossy, got.Label)
+			assert.Equal(t, policyAPI.ReasonMigrationBackgroundScan, got.Condition.Reason)
+		})
+	}
+}
+
+// An edited source whose policy is now only a CEL policy is narrowed from the bridge, never widened
+// to its translation.
+func TestEvaluateCELPolicyNeverWidensBridge(t *testing.T) {
+	// arrange
+	c := newClient(t, with(sourceCELPolicies(), writtenBridge(t))...)
+	wider := source(func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Namespaces = nil })
+
+	// act
+	got, err := Evaluate(context.Background(), c, bridgeNamespace, wider)
+
+	// assert
+	require.NoError(t, err)
+	assert.Equal(t, StateDrifted, got.State)
+	assert.Equal(t, writtenBridge(t).Spec, got.Spec)
+}
+
 // Skipped sources never claim a bridge name.
 func TestEvaluateSkippedLowerSourceDoesNotClaimName(t *testing.T) {
 	// arrange
@@ -327,12 +380,14 @@ func TestPolicyRulesComputesAutogen(t *testing.T) {
 	c := newClient(t, p)
 
 	// act
-	got, found, err := PolicyRules(context.Background(), c)(hostPathPolicy)
+	got, err := PolicyRules(context.Background(), c)(hostPathPolicy)
 
 	// assert
 	require.NoError(t, err)
-	assert.True(t, found)
-	assert.ElementsMatch(t, []string{hostPathRule, hostPathAutogenRule, "autogen-cronjob-" + hostPathRule}, got)
+	assert.Equal(t, PolicyClusterPolicy, got.Kind)
+	assert.ElementsMatch(t, []Rule{
+		{Name: hostPathRule}, {Name: hostPathAutogenRule, Generated: true}, {Name: "autogen-cronjob-" + hostPathRule, Generated: true},
+	}, got.Rules)
 }
 
 func TestPolicyRulesCELPolicies(t *testing.T) {
@@ -345,15 +400,15 @@ func TestPolicyRulesCELPolicies(t *testing.T) {
 		return &apimeta.NoKindMatchError{}
 	}}
 	cases := map[string]struct {
-		objects   []client.Object
-		funcs     interceptor.Funcs
-		wantFound bool
+		objects  []client.Object
+		funcs    interceptor.Funcs
+		wantKind PolicyKind
 	}{
-		"ValidatingPolicy":            {objects: []client.Object{&policiesv1.ValidatingPolicy{ObjectMeta: meta}}, wantFound: true},
-		"MutatingPolicy":              {objects: []client.Object{&policiesv1.MutatingPolicy{ObjectMeta: meta}}, wantFound: true},
-		"ImageValidatingPolicy":       {objects: []client.Object{&policiesv1.ImageValidatingPolicy{ObjectMeta: meta}}, wantFound: true},
-		"no policy":                   {},
-		"CEL policy kinds not served": {funcs: celKindsNotServed},
+		"ValidatingPolicy":            {objects: []client.Object{&policiesv1.ValidatingPolicy{ObjectMeta: meta}}, wantKind: PolicyCEL},
+		"MutatingPolicy":              {objects: []client.Object{&policiesv1.MutatingPolicy{ObjectMeta: meta}}, wantKind: PolicyCEL},
+		"ImageValidatingPolicy":       {objects: []client.Object{&policiesv1.ImageValidatingPolicy{ObjectMeta: meta}}, wantKind: PolicyCEL},
+		"no policy":                   {wantKind: PolicyMissing},
+		"CEL policy kinds not served": {funcs: celKindsNotServed, wantKind: PolicyMissing},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -361,12 +416,12 @@ func TestPolicyRulesCELPolicies(t *testing.T) {
 			c := newClientWith(t, tc.funcs, tc.objects...)
 
 			// act
-			got, found, err := PolicyRules(context.Background(), c)(hostPathPolicy)
+			got, err := PolicyRules(context.Background(), c)(hostPathPolicy)
 
 			// assert
 			require.NoError(t, err)
-			assert.Equal(t, tc.wantFound, found)
-			assert.Nil(t, got, "CEL policies have no rules")
+			assert.Equal(t, tc.wantKind, got.Kind)
+			assert.Nil(t, got.Rules, "CEL policies have no rules")
 		})
 	}
 }
@@ -436,11 +491,11 @@ func TestPolicyRulesErrors(t *testing.T) {
 			c := newClientWith(t, funcs)
 
 			// act
-			_, found, err := PolicyRules(context.Background(), c)(hostPathPolicy)
+			got, err := PolicyRules(context.Background(), c)(hostPathPolicy)
 
 			// assert
 			assert.ErrorIs(t, err, testsupport.ErrBoom)
-			assert.False(t, found)
+			assert.Equal(t, PolicyMissing, got.Kind)
 		})
 	}
 }
