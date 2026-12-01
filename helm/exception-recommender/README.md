@@ -18,7 +18,7 @@ A Helm chart for exception-recommender, which bridges legacy Kyverno PolicyExcep
 | image.name | string | `"giantswarm/exception-recommender"` |  |
 | image.pullPolicy | string | `"IfNotPresent"` |  |
 | crds.install | bool | `true` |  |
-| crds.image.tag | string | `"1.32.0"` |  |
+| crds.image.tag | string | `"1.36.4"` |  |
 | crds.resources.requests.cpu | string | `"100m"` |  |
 | crds.resources.requests.memory | string | `"256Mi"` |  |
 | crds.resources.limits.cpu | string | `"200m"` |  |
