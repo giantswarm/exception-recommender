@@ -47,17 +47,23 @@ The migration state of each source, as reported in the metrics:
 |---|---|
 | `migrated` | The bridge exists and matches the source. The reason is empty, or `background_scan` for `spec.background: false`. |
 | `pending` | The bridge is about to be written (`bridge_missing`), or neither a ClusterPolicy nor a ValidatingPolicy, MutatingPolicy or ImageValidatingPolicy of that name exists (`policy_not_found`). |
-| `lossy` | `ruleNames` do not cover every rule of the ClusterPolicy, autogen rules included (`rule_names`); a CEL exception would exempt the whole policy. No bridge. |
+| `lossy` | `ruleNames` do not cover every rule of the ClusterPolicy, autogen rules included, or name only some rules of a policy that exists only as a CEL policy (`rule_names`); a CEL exception would exempt the whole policy. No bridge. |
 | `unsupported` | The source uses something a Giant Swarm PolicyException cannot express: `conditions`, `pod_security`, `subjects`, `roles`, `cluster_roles`, `selector`, `namespace_selector`, `annotations`, `operations`, `match_all` (several `match.all` filters, or `match.all` together with `match.any`), `name_and_names` (a filter with both `name` and `names`), `no_match`, `no_kinds`, `kind_format` (an empty kind, or a subresource such as `Pod/exec` or `apps/Deployment`), `no_policies`, `namespaced_policy` or `name_too_long`. No bridge. |
 | `drifted` | The source was bridged, then changed so that it no longer translates exactly. The reason is the one the source would have as `lossy`, `unsupported` or `pending`. |
 | `collision` | The bridge's name is taken (`name_taken`), either by another object, which is never changed, or by a same-name source in another namespace. While no bridge exists, the source whose `namespace/name` sorts lowest gets it. An existing bridge never changes owner. |
 | `skipped` | The source is labelled `application.giantswarm.io/team` (`giantswarm_owned`). |
+| `error` | The source could not be evaluated, for example because a policy lookup failed (`lookup_failed`). Only the metrics report it. |
 
 ClusterPolicy rules, autogen rules included, are computed the way Kyverno's engine does, so a new
-ClusterPolicy is checked without waiting for Kyverno to fill in its status. When no ClusterPolicy of
-the source's policy name exists but a CEL policy of that name does, the source is bridged without
-checking `ruleNames`, because CEL policies have no rules. A source waiting for its policy is checked
-again as soon as the policy is created or changed.
+ClusterPolicy is checked without waiting for Kyverno to fill in its status. `ruleNames` are the union
+over every exception entry that names the policy, as Kyverno matches them. Generated
+`autogen-cronjob-` rules only need to be covered when a target can be a CronJob; a rule of that name
+written in the policy is always checked. When no ClusterPolicy of the source's policy name exists but
+a CEL policy of that name does, its rules are unknown: only `ruleNames: ["*"]` gets a new bridge, any
+other `ruleNames` are `lossy`. A bridge written while the ClusterPolicy existed is kept unchanged
+when a CEL policy of the same name replaces it, or when the policy is deleted, as long as the source
+does not change; its label and condition still follow the source. A source waiting for its policy is
+checked again as soon as the policy is created or changed.
 
 ## Drift
 
@@ -67,7 +73,9 @@ bridged policy and every target entry (kind, namespace, name) must still be cove
 
 - the source still lists the policy, and its `ruleNames` cover every rule. A listed policy that
   does not exist right now counts as covered, since it exempts nothing; the source is checked again
-  when the policy appears;
+  when the policy appears. A listed policy that exists only as a CEL policy also counts as covered,
+  because the bridge was checked against its ClusterPolicy when it was written. Narrowing only ever
+  removes entries from the bridge; it never widens it to the source's translation;
 - a filter of the source still has the kind, and its `namespaces` and `names` still match the
   namespace and name. An empty list in the source matches everything;
 - the filter has nothing a bridge cannot express: `subjects`, `roles`, `clusterRoles`, `selector`,
@@ -86,8 +94,9 @@ against `*` in the source.
 - Nothing covered: the bridge is deleted, and the source reports its translation state (`lossy`,
   `unsupported` or `pending`) without a bridge.
 
-A source whose policy no longer exists and that did not change keeps its bridge and its condition
-unchanged. A source that changes and still translates exactly gets its bridge rewritten, with
+A source whose policy no longer exists, or exists only as a CEL policy, and that did not change keeps
+its bridge spec unchanged; the label and condition still follow the source, so a source that now sets
+`spec.background: false` is marked `BackgroundScan`. A source that changes and still translates exactly gets its bridge rewritten, with
 condition `Exact`.
 
 When the source is deleted, the bridge is deleted and garbage collection removes the CEL exception.
@@ -129,7 +138,7 @@ A cluster is ready for 1.20 when every source is either:
 - `skipped`: it is Giant Swarm-owned and ships its own CEL exception.
 
 Every other state needs a person: `lossy`, `unsupported`, `pending` and `collision` sources have no
-bridge, and `drifted` ones have a bridge that no longer matches. Replace each of them with a Giant
+bridge, `drifted` ones have a bridge that no longer matches, and `error` ones could not be checked. Replace each of them with a Giant
 Swarm PolicyException of your own.
 
 The gate, as a PromQL query that must return `0`:
@@ -139,5 +148,9 @@ sum(exception_recommender_legacy_policyexceptions{state!~"migrated|skipped"})
 ```
 
 ER reports every state, including zeros, so an empty result is not a pass: it means ER is not
-running, bridges are off, or listing the sources failed. A source that fails to evaluate is not
-counted, so also check the ER logs for evaluation errors before upgrading.
+running, bridges are off, or listing the sources failed. A source that fails to evaluate is counted
+as `error`, so it fails the gate.
+
+`migrated` means the bridge exists. Whether the CEL exception kyverno-policy-operator wrote for it
+already covers a CEL policy shows on the bridge in `status.unresolvedPolicies` and the
+`PoliciesResolved` condition.
