@@ -121,21 +121,21 @@ var _ = Describe("LegacyException controller", Ordered, func() {
 		}, timeout, interval).Should(Succeed())
 	})
 
-	It("keeps the bridge spec when the source drifts but still covers it", func() {
+	It("marks the bridge lossy when the source gains a restriction it cannot express", func() {
 		var before policyAPI.PolicyException
 		Expect(k8sClient.Get(context.Background(), bridgeKey, &before)).To(Succeed())
 		Expect(k8sClient.Get(context.Background(), client.ObjectKeyFromObject(src), src)).To(Succeed())
-		src.Spec.Match.Any[0].Kinds = append(src.Spec.Match.Any[0].Kinds, "Pod/exec")
+		src.Spec.Match.Any[0].Annotations = map[string]string{"team": "network"}
 		Expect(k8sClient.Update(context.Background(), src)).To(Succeed())
 		Eventually(func(g Gomega) {
 			var bridge policyAPI.PolicyException
 			g.Expect(k8sClient.Get(context.Background(), bridgeKey, &bridge)).To(Succeed())
 			g.Expect(bridge.Spec).To(Equal(before.Spec))
-			g.Expect(bridge.Generation).To(Equal(before.Generation))
-			g.Expect(bridge.Labels).To(HaveKeyWithValue(policyAPI.MigrationLabel, policyAPI.MigrationLabelDrifted))
+			g.Expect(bridge.Labels).To(HaveKeyWithValue(policyAPI.MigrationLabel, policyAPI.MigrationLabelLossy))
 			migrated := meta.FindStatusCondition(bridge.Status.Conditions, policyAPI.PolicyExceptionMigrated)
 			g.Expect(migrated).NotTo(BeNil())
-			g.Expect(migrated.Reason).To(Equal(policyAPI.ReasonMigrationDrifted))
+			g.Expect(migrated.Reason).To(Equal(policyAPI.ReasonMigrationLossy))
+			g.Expect(migrated.Message).To(ContainSubstring("annotations"))
 		}, timeout, interval).Should(Succeed())
 	})
 
@@ -179,7 +179,8 @@ var _ = Describe("LegacyException controller", Ordered, func() {
 	})
 
 	It("computes autogen rules instead of waiting for the ClusterPolicy status", func() {
-		// No Kyverno runs here, so status.autogen stays empty; autogen-check must still be covered.
+		// No Kyverno runs here, so status.autogen stays empty. The source leaves out autogen-check,
+		// so its bridge is lossy, not exact.
 		partial := &kyvernov2.PolicyException{
 			ObjectMeta: metav1.ObjectMeta{Name: "envtest-partial", Namespace: sourceNamespace},
 			Spec: kyvernov2.PolicyExceptionSpec{
@@ -190,13 +191,14 @@ var _ = Describe("LegacyException controller", Ordered, func() {
 			Kinds: []string{kindDeployment}, Namespaces: []string{sourceNamespace},
 		}}}
 		Expect(k8sClient.Create(context.Background(), partial)).To(Succeed())
-		Consistently(func() bool {
-			err := k8sClient.Get(context.Background(), types.NamespacedName{Namespace: bridgeNamespace, Name: "envtest-partial-migrated"}, &policyAPI.PolicyException{})
-			return apierrors.IsNotFound(err)
-		}, 2*time.Second, interval).Should(BeTrue())
+		Eventually(func(g Gomega) {
+			var bridge policyAPI.PolicyException
+			g.Expect(k8sClient.Get(context.Background(), types.NamespacedName{Namespace: bridgeNamespace, Name: "envtest-partial-migrated"}, &bridge)).To(Succeed())
+			g.Expect(bridge.Labels).To(HaveKeyWithValue(policyAPI.MigrationLabel, policyAPI.MigrationLabelLossy))
+		}, timeout, interval).Should(Succeed())
 	})
 
-	It("bridges a pending source as soon as its policy appears", func() {
+	It("marks a bridge exact as soon as its policy appears", func() {
 		late := &kyvernov2.PolicyException{
 			ObjectMeta: metav1.ObjectMeta{Name: "envtest-late", Namespace: sourceNamespace},
 			Spec: kyvernov2.PolicyExceptionSpec{
@@ -206,9 +208,12 @@ var _ = Describe("LegacyException controller", Ordered, func() {
 		late.Spec.Match.Any = kyvernov1.ResourceFilters{{ResourceDescription: kyvernov1.ResourceDescription{Kinds: []string{kindDeployment}}}}
 		Expect(k8sClient.Create(context.Background(), late)).To(Succeed())
 		lateKey := types.NamespacedName{Namespace: bridgeNamespace, Name: "envtest-late-migrated"}
-		Consistently(func() bool {
-			return apierrors.IsNotFound(k8sClient.Get(context.Background(), lateKey, &policyAPI.PolicyException{}))
-		}, time.Second, interval).Should(BeTrue())
+		// Without the policy, ruleNames cannot be checked: the bridge exempts the whole policy.
+		Eventually(func(g Gomega) {
+			var bridge policyAPI.PolicyException
+			g.Expect(k8sClient.Get(context.Background(), lateKey, &bridge)).To(Succeed())
+			g.Expect(bridge.Labels).To(HaveKeyWithValue(policyAPI.MigrationLabel, policyAPI.MigrationLabelLossy))
+		}, timeout, interval).Should(Succeed())
 
 		// The resync channel never fires in this suite: only the ClusterPolicy watch can enqueue it.
 		policy := &kyvernov1.ClusterPolicy{
@@ -225,8 +230,10 @@ var _ = Describe("LegacyException controller", Ordered, func() {
 			}}},
 		}
 		Expect(k8sClient.Create(context.Background(), policy)).To(Succeed())
-		Eventually(func() error {
-			return k8sClient.Get(context.Background(), lateKey, &policyAPI.PolicyException{})
+		Eventually(func(g Gomega) {
+			var bridge policyAPI.PolicyException
+			g.Expect(k8sClient.Get(context.Background(), lateKey, &bridge)).To(Succeed())
+			g.Expect(bridge.Labels).To(HaveKeyWithValue(policyAPI.MigrationLabel, policyAPI.MigrationLabelExact))
 		}, timeout, interval).Should(Succeed())
 	})
 

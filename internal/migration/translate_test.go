@@ -28,7 +28,14 @@ const (
 	sourceName          = "cilium"
 	kindPod             = "Pod"
 	kindDeployment      = "Deployment"
+	podExecKind         = "Pod/exec"
 )
+
+var alice = rbacv1.Subject{Kind: rbacv1.UserKind, Name: "alice"}
+
+func ciliumSelector() *metav1.LabelSelector {
+	return &metav1.LabelSelector{MatchLabels: map[string]string{"app": sourceName}}
+}
 
 // rules is a RuleLookup backed by a map; a missing key is a policy that does not exist, and a nil
 // value a CEL policy, which has no rules. Rules named "autogen-" are generated, unless written as
@@ -186,39 +193,71 @@ func TestTranslateStates(t *testing.T) {
 			wantState: StatePending, wantReason: ReasonPolicyNotFound},
 		{name: "unsupported beats lossy", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Exceptions[0].RuleNames = nil
+			p.Spec.Match.Any[0].Kinds = []string{podExecKind}
+		}, wantState: StateUnsupported, wantReason: ReasonKindFormat},
+		{name: "pod security is dropped", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.PodSecurity = []kyvernov1.PodSecurityStandard{{ControlName: "Capabilities"}}
-		}, wantState: StateUnsupported, wantReason: ReasonPodSecurity},
-		{name: "conditions", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Conditions = &kyvernov2.AnyAllConditions{} },
-			wantState: StateUnsupported, wantReason: ReasonConditions},
+		}, wantState: StateLossy, wantReason: ReasonPodSecurity},
+		{name: "conditions are dropped", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Conditions = &kyvernov2.AnyAllConditions{} },
+			wantState: StateLossy, wantReason: ReasonConditions},
 		{name: "no match", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any = nil },
 			wantState: StateUnsupported, wantReason: ReasonNoMatch},
-		{name: "match.all with two filters", mutate: func(p *kyvernov2.PolicyException) {
+		{name: "match.all with two filters becomes their union", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.All, p.Spec.Match.Any = kyvernov1.ResourceFilters{filter(kindPod), filter("DaemonSet")}, nil
-		}, wantState: StateUnsupported, wantReason: ReasonMatchAll},
-		{name: "match.any and match.all together", mutate: func(p *kyvernov2.PolicyException) {
-			p.Spec.Match.All = kyvernov1.ResourceFilters{filter("DaemonSet")}
-		}, wantState: StateUnsupported, wantReason: ReasonMatchAll},
-		{name: "name and names together", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Name = "cilium-agent" },
-			wantState: StateUnsupported, wantReason: ReasonNameAndNames},
+		}, wantState: StateLossy, wantReason: ReasonMatchAll},
+		// Kyverno ignores match.all when match.any is set.
+		{name: "match.any and match.all together is exact", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.All = kyvernov1.ResourceFilters{filter("DaemonSet"), filter(kindPod)}
+		}},
+		{name: "name and names together are dropped", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Name = "cilium-agent" },
+			wantState: StateLossy, wantReason: ReasonNameAndNames},
 		{name: "no policies", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Exceptions = nil },
 			wantState: StateUnsupported, wantReason: ReasonNoPolicies},
-		{name: "subjects", mutate: func(p *kyvernov2.PolicyException) {
-			p.Spec.Match.Any[0].Subjects = []rbacv1.Subject{{Kind: "User", Name: "alice"}}
-		}, wantState: StateUnsupported, wantReason: ReasonSubjects},
-		{name: "roles", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Roles = []string{"ns:role"} },
-			wantState: StateUnsupported, wantReason: ReasonRoles},
-		{name: "cluster roles", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].ClusterRoles = []string{"admin"} },
-			wantState: StateUnsupported, wantReason: ReasonClusterRoles},
-		{name: "selector", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Selector = &metav1.LabelSelector{} },
-			wantState: StateUnsupported, wantReason: ReasonSelector},
-		{name: "namespace selector", mutate: func(p *kyvernov2.PolicyException) {
+		{name: "subjects are dropped", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Subjects = []rbacv1.Subject{alice}
+		}, wantState: StateLossy, wantReason: ReasonSubjects},
+		{name: "roles are dropped", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Roles = []string{"ns:role"} },
+			wantState: StateLossy, wantReason: ReasonRoles},
+		{name: "cluster roles are dropped", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].ClusterRoles = []string{"admin"} },
+			wantState: StateLossy, wantReason: ReasonClusterRoles},
+		{name: "selector is dropped", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Selector = &metav1.LabelSelector{} },
+			wantState: StateLossy, wantReason: ReasonSelector},
+		{name: "namespace selector is dropped", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.Any[0].NamespaceSelector = &metav1.LabelSelector{}
-		}, wantState: StateUnsupported, wantReason: ReasonNamespaceSelector},
-		{name: "annotations", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Annotations = map[string]string{"a": "b"} },
-			wantState: StateUnsupported, wantReason: ReasonAnnotations},
-		{name: "operations", mutate: func(p *kyvernov2.PolicyException) {
+		}, wantState: StateLossy, wantReason: ReasonNamespaceSelector},
+		{name: "annotations are dropped", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Annotations = map[string]string{"a": "b"} },
+			wantState: StateLossy, wantReason: ReasonAnnotations},
+		{name: "operations are dropped", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.Any[0].Operations = []kyvernov1.AdmissionOperation{kyvernov1.Create}
-		}, wantState: StateUnsupported, wantReason: ReasonOperations},
+		}, wantState: StateLossy, wantReason: ReasonOperations},
+		// A target with no names and no namespaces exempts its kind cluster-wide.
+		{name: "a selector that was the only limit is too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = nil, nil
+			p.Spec.Match.Any[0].Selector = ciliumSelector()
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "a selector next to wildcard names and namespaces is too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = []string{"*"}, []string{"*"}
+			p.Spec.Match.Any[0].Selector = ciliumSelector()
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "subjects that were the only limit are too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = nil, nil
+			p.Spec.Match.Any[0].Subjects = []rbacv1.Subject{alice}
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "conditions that were the only limit are too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = nil, nil
+			p.Spec.Conditions = &kyvernov2.AnyAllConditions{}
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "a match.all filter without names or namespaces is too wide", mutate: func(p *kyvernov2.PolicyException) {
+			unlimited := kyvernov1.ResourceFilter{ResourceDescription: kyvernov1.ResourceDescription{Kinds: []string{kindPod}}}
+			p.Spec.Match.All, p.Spec.Match.Any = kyvernov1.ResourceFilters{unlimited, filter(kindPod)}, nil
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "a selector next to namespaces is not too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Names = nil
+			p.Spec.Match.Any[0].Selector = &metav1.LabelSelector{}
+		}, wantState: StateLossy, wantReason: ReasonSelector},
+		{name: "a source that already exempts a kind cluster-wide is exact", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = nil, nil
+		}},
 		{name: "no kinds", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Kinds = nil },
 			wantState: StateUnsupported, wantReason: ReasonNoKinds},
 		{name: "namespaced policy", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Exceptions[0].PolicyName = "team/my-policy" },
@@ -239,8 +278,48 @@ func TestTranslateStates(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantState, got.State)
 			assert.Equal(t, tc.wantReason, got.Reason)
+			noBridge := tc.wantState == StateUnsupported || tc.wantReason == ReasonTooWide
+			assert.Equal(t, !noBridge, got.HasBridge(), "bridge written")
 		})
 	}
+}
+
+// Every restriction the bridge drops is listed, in order; the first is the reason.
+func TestTranslateListsEveryDroppedRestriction(t *testing.T) {
+	// arrange
+	src := source(func(p *kyvernov2.PolicyException) {
+		p.Spec.Conditions = &kyvernov2.AnyAllConditions{}
+		p.Spec.Match.Any[0].Subjects = []rbacv1.Subject{alice}
+		p.Spec.Match.Any[0].Operations = []kyvernov1.AdmissionOperation{kyvernov1.Create}
+		p.Spec.Exceptions[0].RuleNames = []string{nonrootRule}
+	})
+
+	// act
+	got, err := Translate(src, clusterPolicies)
+
+	// assert
+	require.NoError(t, err)
+	assert.Equal(t, StateLossy, got.State)
+	assert.Equal(t, ReasonConditions, got.Reason)
+	assert.Equal(t, []string{ReasonConditions, ReasonSubjects, ReasonOperations, ReasonRuleNames}, got.Dropped)
+	assert.Equal(t, []string{nonrootPolicy, hostPathPolicy}, got.Spec.Policies)
+}
+
+// The bridge of a lossy source keeps its kinds, names and namespaces.
+func TestTranslateLossyKeepsTargets(t *testing.T) {
+	// arrange
+	src := source(func(p *kyvernov2.PolicyException) {
+		p.Spec.Match.Any[0].Selector = ciliumSelector()
+	})
+	exact, err := Translate(source(nil), clusterPolicies)
+	require.NoError(t, err)
+
+	// act
+	got, err := Translate(src, clusterPolicies)
+
+	// assert
+	require.NoError(t, err)
+	assert.Equal(t, exact.Spec, got.Spec)
 }
 
 func TestTranslateKindFormats(t *testing.T) {

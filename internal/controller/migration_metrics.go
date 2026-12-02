@@ -85,8 +85,8 @@ func (c *MigrationCollector) Collect(ch chan<- prometheus.Metric) {
 			status = migration.Status{State: migration.StateError, Reason: ReasonLookupFailed}
 		}
 		counts[status.State]++
-		// migrated_name is set only while the source's own bridge exists. With state lossy,
-		// unsupported or pending it marks a bridge about to be deleted because the source drifted.
+		// migrated_name is set only while the source's own bridge exists. With state unsupported, or
+		// lossy with reason too_wide, it marks a bridge about to be deleted because the source changed.
 		migratedName := ""
 		if status.OwnsBridge(src) {
 			migratedName = migration.BridgeName(src)

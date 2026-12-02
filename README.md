@@ -69,11 +69,12 @@ metrics, and existing bridges are left in place. ER stays healthy and checks aga
 restarting to enable bridges" and exits, so the pod restarts with bridges on.
 
 Each bridge is a Giant Swarm PolicyException `<name>-migrated` in `--bridge-namespace` (Helm
-`migrationBridges.namespace`, default `policy-exceptions`, which must already exist). A bridge never
-exempts more than its source at admission, and carries a `Migrated` condition and a
-`policy.giantswarm.io/migration` label. [docs/migration-bridges.md](docs/migration-bridges.md)
-describes the bridges, the migration states and metrics, what happens when a source drifts, and the
-check to pass before upgrading to Kyverno 1.20.
+`migrationBridges.namespace`, default `policy-exceptions`, which must already exist). A bridge
+follows its source. What a Giant Swarm PolicyException cannot express is dropped, so a bridge can
+exempt more than its source; it is then labelled `policy.giantswarm.io/migration: lossy` and its
+`Migrated` condition lists what was dropped. [docs/migration-bridges.md](docs/migration-bridges.md)
+describes the translation, the migration states and metrics, and how to move to your own
+PolicyException.
 
 The older PolicyReport to AutomatedException flow only runs with `--enable-automated-exceptions`
 (Helm `recommender.enableAutomatedExceptions`, default `false`).

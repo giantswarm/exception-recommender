@@ -86,14 +86,22 @@ func exactSource() *kyvernov2.PolicyException {
 	return sourceExempting(ruleRunAsNonRoot, ruleRunAsNonRootAutogen)
 }
 
-// lossySource leaves out nonrootPolicy's autogen rule; a bridge would exempt more than it does.
+// lossySource leaves out nonrootPolicy's autogen rule; its bridge exempts more than it does.
 func lossySource() *kyvernov2.PolicyException {
 	return sourceExempting(ruleRunAsNonRoot)
 }
 
-// unsupportedSource selects by label, which a bridge cannot express.
+// unsupportedSource names a subresource kind, which a bridge cannot express.
 func unsupportedSource() *kyvernov2.PolicyException {
 	src := exactSource()
+	src.Spec.Match.Any[0].Kinds = append(src.Spec.Match.Any[0].Kinds, "Pod/exec")
+	return src
+}
+
+// tooWideSource limits its targets only by label, so its bridge would exempt every Pod.
+func tooWideSource() *kyvernov2.PolicyException {
+	src := exactSource()
+	src.Spec.Match.Any[0].Names, src.Spec.Match.Any[0].Namespaces = nil, nil
 	src.Spec.Match.Any[0].Selector = &metav1.LabelSelector{MatchLabels: map[string]string{"app": "cilium"}}
 	return src
 }
@@ -148,13 +156,6 @@ func writtenBridgeOf(t *testing.T, src *kyvernov2.PolicyException) *policyAPI.Po
 	bridge.Labels[policyAPI.MigrationLabel] = policyAPI.MigrationLabelExact
 	bridge.Spec = translation.Spec
 	return bridge
-}
-
-// withSubresourceKind adds the kind "Pod/exec" to src: unsupported, but src still exempts everything
-// it did.
-func withSubresourceKind(src *kyvernov2.PolicyException) *kyvernov2.PolicyException {
-	src.Spec.Match.Any[0].Kinds = append(src.Spec.Match.Any[0].Kinds, "Pod/exec")
-	return src
 }
 
 // handWrittenBridgeFor looks like src's bridge, name and migrated-from annotation included, but lacks

@@ -31,8 +31,8 @@ type Status struct {
 	Spec      policyAPI.PolicyExceptionSpec
 	Label     string
 	Condition metav1.Condition
-	// Delete is true when Bridge must be deleted: the source no longer exempts anything it does, or
-	// the source is skipped.
+	// Delete is true when Bridge must be deleted: the source no longer gets a bridge, or it is
+	// skipped.
 	Delete bool
 	// Bridge is the existing object named BridgeName(src) in the bridge namespace, or nil.
 	Bridge *policyAPI.PolicyException
@@ -70,27 +70,23 @@ func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src 
 	}
 	owned := status.OwnsBridge(src)
 
+	// A bridge follows its source: it is rewritten from the current translation on every change.
 	switch {
-	case rulesUnchecked(translation) && owned && equality.Semantic.DeepEqual(status.Bridge.Spec, translation.Spec):
+	case translation.RulesUnknown && owned && wasExact(status.Bridge) && equality.Semantic.DeepEqual(status.Bridge.Spec, translation.Spec):
 		// The ClusterPolicy is gone, or replaced by a CEL policy, so ruleNames cannot be checked, and
-		// the source did not change since the bridge was written: it was exact then. Its spec is
-		// kept; the label and condition follow the source.
+		// the source did not change since the bridge was written: it was exact then. It stays exact.
 		status.State, status.Reason, status.Write = StateMigrated, "", true
-		status.Spec = status.Bridge.Spec
 		setExact(src, &status)
-	case translation.State == StateUnsupported || translation.State == StateLossy:
-		if owned {
-			return drifted(src, status, translation, lookup)
-		}
+	case !translation.HasBridge():
+		status.Delete = owned
 	case status.Bridge != nil && !owned:
 		status.State, status.Reason = StateCollision, ReasonNameTaken
-	case translation.State == StatePending && owned:
-		return drifted(src, status, translation, lookup)
-	case translation.State == StatePending:
-		// Nothing to check ruleNames against, and no policy to exempt; write nothing.
 	case status.Bridge != nil:
-		status.State, status.Write = StateMigrated, true
-		setExact(src, &status)
+		if translation.State == "" {
+			status.State = StateMigrated
+		}
+		status.Write = true
+		setMigrated(src, translation, &status)
 	default:
 		claimed, err := claimedByLowerSource(ctx, c, src, lookup)
 		if err != nil {
@@ -98,10 +94,13 @@ func Evaluate(ctx context.Context, c client.Reader, bridgeNamespace string, src 
 		}
 		if claimed {
 			status.State, status.Reason = StateCollision, ReasonNameTaken
-		} else {
-			status.State, status.Reason, status.Write = StatePending, ReasonBridgeMissing, true
-			setExact(src, &status)
+			break
 		}
+		if translation.State == "" {
+			status.State, status.Reason = StatePending, ReasonBridgeMissing
+		}
+		status.Write = true
+		setMigrated(src, translation, &status)
 	}
 	return status, nil
 }
@@ -127,10 +126,53 @@ func getBridge(ctx context.Context, c client.Reader, bridgeNamespace string, src
 	}
 }
 
-// rulesUnchecked reports whether translation is not exact only because a policy is missing or exists
-// only as a CEL policy, so ruleNames could not be checked.
-func rulesUnchecked(translation Translation) bool {
-	return translation.State == StatePending || translation.RulesUnknown
+// wasExact reports whether bridge was marked exact: by its Migrated condition or, on a CRD without
+// a status, by its label.
+func wasExact(bridge *policyAPI.PolicyException) bool {
+	if condition := meta.FindStatusCondition(bridge.Status.Conditions, policyAPI.PolicyExceptionMigrated); condition != nil {
+		return condition.Reason == policyAPI.ReasonMigrationExact || condition.Reason == policyAPI.ReasonMigrationBackgroundScan
+	}
+	return bridge.Labels[policyAPI.MigrationLabel] == policyAPI.MigrationLabelExact
+}
+
+// setMigrated sets the label and condition of a bridge written from translation.
+func setMigrated(src *kyvernov2.PolicyException, translation Translation, status *Status) {
+	switch {
+	case len(translation.Dropped) > 0:
+		dropped := make([]string, 0, len(translation.Dropped))
+		for _, reason := range translation.Dropped {
+			dropped = append(dropped, describeDropped(reason))
+		}
+		status.Label = policyAPI.MigrationLabelLossy
+		status.Condition = migratedCondition(metav1.ConditionFalse, policyAPI.ReasonMigrationLossy,
+			fmt.Sprintf("This PolicyException exempts more than the source %s, because it cannot express: %s.", SourceKey(src), strings.Join(dropped, ", ")))
+	case translation.RulesUnknown:
+		status.Label = policyAPI.MigrationLabelLossy
+		status.Condition = migratedCondition(metav1.ConditionFalse, policyAPI.ReasonMigrationLossy,
+			fmt.Sprintf("A policy named by the source %s does not exist yet, so its ruleNames could not be checked. This PolicyException exempts whole policies, which may be more than the source.", SourceKey(src)))
+	default:
+		setExact(src, status)
+	}
+}
+
+// describeDropped names a dropped restriction as it is written in the source.
+func describeDropped(reason string) string {
+	switch reason {
+	case ReasonRuleNames:
+		return "ruleNames (whole policies are exempted)"
+	case ReasonPodSecurity:
+		return "podSecurity"
+	case ReasonClusterRoles:
+		return "clusterRoles"
+	case ReasonNamespaceSelector:
+		return "namespaceSelector"
+	case ReasonMatchAll:
+		return "match.all (its filters are combined as any)"
+	case ReasonNameAndNames:
+		return "name together with names (either one matches)"
+	default:
+		return reason
+	}
 }
 
 // setExact sets the label and condition of a bridge that translates src exactly. A source that
@@ -150,39 +192,11 @@ func setExact(src *kyvernov2.PolicyException, status *Status) {
 		fmt.Sprintf("This PolicyException exempts exactly what the source %s exempts.", SourceKey(src)))
 }
 
-// drifted handles a source whose own bridge no longer matches its translation. The bridge is kept
-// as long as the source still exempts everything it exempts, narrowed to what the source still
-// exempts otherwise, and deleted when that is nothing. A bridge never exempts more than its source.
-func drifted(src *kyvernov2.PolicyException, status Status, translation Translation, lookup RuleLookup) (Status, error) {
-	narrowed, removed, err := Narrow(status.Bridge.Spec, src, lookup)
-	if err != nil {
-		return Status{}, err
-	}
-	if len(narrowed.Policies) == 0 || len(narrowed.Targets) == 0 {
-		status.State, status.Reason, status.Delete = translation.State, translation.Reason, true
-		return status, nil
-	}
-	status.State, status.Reason, status.Write = StateDrifted, translation.Reason, true
-	status.Spec, status.Label = narrowed, policyAPI.MigrationLabelDrifted
-	message := fmt.Sprintf("The source %s changed and no longer translates exactly (%s).", SourceKey(src), translation.Reason)
-	if len(removed) == 0 {
-		message += " This PolicyException is kept unchanged, because the source still exempts everything it exempts."
-		// Keep the message that says what an earlier narrowing removed.
-		if live := meta.FindStatusCondition(status.Bridge.Status.Conditions, policyAPI.PolicyExceptionMigrated); live != nil && live.Reason == policyAPI.ReasonMigrationDrifted {
-			message = live.Message
-		}
-	} else {
-		message += " Removed what the source no longer exempts: " + strings.Join(removed, "; ") + "."
-	}
-	status.Condition = migratedCondition(metav1.ConditionFalse, policyAPI.ReasonMigrationDrifted, message)
-	return status, nil
-}
-
 func migratedCondition(conditionStatus metav1.ConditionStatus, reason, message string) metav1.Condition {
 	return metav1.Condition{Type: policyAPI.PolicyExceptionMigrated, Status: conditionStatus, Reason: reason, Message: message}
 }
 
-// claimedByLowerSource reports whether another exact source with the same name, whose
+// claimedByLowerSource reports whether another source with the same name that gets a bridge, whose
 // "namespace/name" sorts lower, claims the bridge name. It only decides while no bridge exists; an
 // existing bridge keeps its owner, so ownership never moves.
 func claimedByLowerSource(ctx context.Context, c client.Reader, src *kyvernov2.PolicyException, lookup RuleLookup) (bool, error) {
@@ -201,7 +215,7 @@ func claimedByLowerSource(ctx context.Context, c client.Reader, src *kyvernov2.P
 		if err != nil {
 			return false, err
 		}
-		if translation.State == "" {
+		if translation.HasBridge() {
 			logger.V(1).Info("bridge name claimed by a lower-sorting source", "other", SourceKey(other))
 			return true, nil
 		}

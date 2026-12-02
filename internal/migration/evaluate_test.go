@@ -77,14 +77,22 @@ func with(objects []client.Object, more ...client.Object) []client.Object {
 	return append(append([]client.Object{}, objects...), more...)
 }
 
-// lossySource leaves out a rule of sourcePolicies; a bridge would exempt more than it does.
+// lossySource leaves out a rule of sourcePolicies; its bridge exempts more than it does.
 func lossySource() *kyvernov2.PolicyException {
 	return source(func(p *kyvernov2.PolicyException) { p.Spec.Exceptions[0].RuleNames = []string{nonrootRule} })
 }
 
-// unsupportedSource selects by label, which a bridge cannot express.
+// unsupportedSource names a subresource kind, which a bridge cannot express.
 func unsupportedSource() *kyvernov2.PolicyException {
-	return source(func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Selector = &metav1.LabelSelector{} })
+	return source(func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Kinds = []string{podExecKind} })
+}
+
+// tooWideSource limits its target only by label, so its bridge would exempt every Pod.
+func tooWideSource() *kyvernov2.PolicyException {
+	return source(func(p *kyvernov2.PolicyException) {
+		p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = nil, nil
+		p.Spec.Match.Any[0].Selector = ciliumSelector()
+	})
 }
 
 func inNamespace(src *kyvernov2.PolicyException, namespace string) *kyvernov2.PolicyException {
@@ -105,7 +113,18 @@ func writtenBridge(t *testing.T) *policyAPI.PolicyException {
 	translation, err := Translate(source(nil), clusterPolicies)
 	require.NoError(t, err)
 	bridge := bridgeOf(source(nil))
+	bridge.Labels[policyAPI.MigrationLabel] = policyAPI.MigrationLabelExact
 	bridge.Spec = translation.Spec
+	return bridge
+}
+
+// lossyBridge is the bridge exception-recommender wrote for lossySource().
+func lossyBridge(t *testing.T) *policyAPI.PolicyException {
+	t.Helper()
+	bridge := writtenBridge(t)
+	bridge.Labels[policyAPI.MigrationLabel] = policyAPI.MigrationLabelLossy
+	bridge.Status.Conditions = []metav1.Condition{{Type: policyAPI.PolicyExceptionMigrated, Status: metav1.ConditionFalse,
+		Reason: policyAPI.ReasonMigrationLossy, Message: "lossy"}}
 	return bridge
 }
 
@@ -152,29 +171,38 @@ func TestEvaluate(t *testing.T) {
 		{name: "name taken by the bridge of a source in another namespace", src: exact,
 			objects:   with(sourcePolicies(), bridgeOf(inNamespace(source(nil), "other"))),
 			wantState: StateCollision, wantReason: ReasonNameTaken},
-		// Partial ruleNames cannot be checked against a CEL policy: no new bridge.
-		{name: "only a ValidatingPolicy, partial rule names, no bridge", src: exact, objects: sourceCELPolicies(),
-			wantState: StateLossy, wantReason: ReasonRuleNames},
+		// Partial ruleNames cannot be checked against a CEL policy: the bridge exempts the whole policy.
+		{name: "only a ValidatingPolicy, partial rule names, lossy bridge", src: exact, objects: sourceCELPolicies(),
+			wantState: StateLossy, wantReason: ReasonRuleNames, wantWrite: true},
 		{name: "only a ValidatingPolicy, all rules, no bridge", src: allRules, objects: sourceCELPolicies(),
 			wantState: StatePending, wantReason: ReasonBridgeMissing, wantWrite: true},
-		// The bridge was exact against the ClusterPolicy that a ValidatingPolicy replaced: kept as is.
-		{name: "ClusterPolicy replaced by a ValidatingPolicy keeps the unchanged bridge", src: exact,
+		// The bridge was exact against the ClusterPolicy that a ValidatingPolicy replaced: it stays exact.
+		{name: "ClusterPolicy replaced by a ValidatingPolicy keeps the unchanged bridge exact", src: exact,
 			objects: with(sourceCELPolicies(), written), wantState: StateMigrated, wantWrite: true},
-		{name: "neither policy exists keeps the unchanged bridge", src: exact, objects: with(nil, written),
+		{name: "neither policy exists keeps the unchanged bridge exact", src: exact, objects: with(nil, written),
 			wantState: StateMigrated, wantWrite: true},
-		{name: "neither policy exists, source edited but still covering the bridge", src: otherNamespace,
-			objects: with(nil, written), wantState: StateDrifted, wantReason: ReasonPolicyNotFound, wantWrite: true},
-		{name: "neither policy exists, source edited to name another policy", src: renamedPolicy,
-			objects: with(nil, written), wantState: StateDrifted, wantReason: ReasonPolicyNotFound, wantWrite: true},
-		{name: "source edited to name only other policies", src: source(func(p *kyvernov2.PolicyException) {
-			p.Spec.Exceptions = []kyvernov2.Exception{{PolicyName: "renamed", RuleNames: []string{"check"}}}
-		}), objects: with(nil, written), wantState: StatePending, wantReason: ReasonPolicyNotFound, wantDelete: true},
+		{name: "a lossy bridge does not turn exact when its policy becomes a CEL policy", src: lossySource(),
+			objects: with(sourceCELPolicies(), lossyBridge(t)), wantState: StateLossy, wantReason: ReasonRuleNames, wantWrite: true},
+		{name: "neither policy exists, edited source rewrites the bridge", src: otherNamespace,
+			objects: with(nil, written), wantState: StatePending, wantReason: ReasonPolicyNotFound, wantWrite: true},
+		{name: "neither policy exists, source renames a policy", src: renamedPolicy,
+			objects: with(nil, written), wantState: StatePending, wantReason: ReasonPolicyNotFound, wantWrite: true},
 		{name: "neither policy exists and no bridge", src: exact,
-			wantState: StatePending, wantReason: ReasonPolicyNotFound},
-		{name: "lossy with own bridge narrows it", src: lossySource(), objects: with(sourcePolicies(), written),
-			wantState: StateDrifted, wantReason: ReasonRuleNames, wantWrite: true},
+			wantState: StatePending, wantReason: ReasonPolicyNotFound, wantWrite: true},
+		{name: "lossy without bridge writes one", src: lossySource(), objects: sourcePolicies(),
+			wantState: StateLossy, wantReason: ReasonRuleNames, wantWrite: true},
+		{name: "lossy with own bridge rewrites it", src: lossySource(), objects: with(sourcePolicies(), written),
+			wantState: StateLossy, wantReason: ReasonRuleNames, wantWrite: true},
+		{name: "lossy with a hand-written gspolex of that name", src: lossySource(),
+			objects: with(sourcePolicies(), handWrittenBridgeFor(exact)), wantState: StateCollision, wantReason: ReasonNameTaken},
 		{name: "unsupported with own bridge deletes it", src: unsupportedSource(), objects: with(sourcePolicies(), written),
-			wantState: StateUnsupported, wantReason: ReasonSelector, wantDelete: true},
+			wantState: StateUnsupported, wantReason: ReasonKindFormat, wantDelete: true},
+		{name: "too wide with own bridge deletes it", src: tooWideSource(), objects: with(sourcePolicies(), written),
+			wantState: StateLossy, wantReason: ReasonTooWide, wantDelete: true},
+		{name: "too wide without bridge writes nothing", src: tooWideSource(), objects: sourcePolicies(),
+			wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "unsupported leaves another object of that name alone", src: unsupportedSource(),
+			objects: with(sourcePolicies(), handWrittenBridgeFor(exact)), wantState: StateUnsupported, wantReason: ReasonKindFormat},
 		{name: "skipped without bridge", src: skipped, objects: sourcePolicies(),
 			wantState: StateSkipped, wantReason: ReasonGiantSwarmOwned},
 		{name: "skipped with own bridge deletes it", src: skipped, objects: with(sourcePolicies(), written),
@@ -189,8 +217,11 @@ func TestEvaluate(t *testing.T) {
 			objects: with(sourcePolicies(), lower(), bridgeOf(exact)), wantState: StateMigrated, wantWrite: true},
 		{name: "lower-sorting source does not take over an existing bridge", src: lower(),
 			objects: with(sourcePolicies(), exact, bridgeOf(exact)), wantState: StateCollision, wantReason: ReasonNameTaken},
-		{name: "lower-sorting source that is not exact does not claim the name", src: exact,
+		{name: "lower-sorting lossy source claims the name", src: exact,
 			objects:   with(sourcePolicies(), inNamespace(lossySource(), "default")),
+			wantState: StateCollision, wantReason: ReasonNameTaken},
+		{name: "lower-sorting source without a bridge does not claim the name", src: exact,
+			objects:   with(sourcePolicies(), inNamespace(unsupportedSource(), "default")),
 			wantState: StatePending, wantReason: ReasonBridgeMissing, wantWrite: true},
 	}
 	for _, tc := range cases {
@@ -229,9 +260,16 @@ func TestEvaluateLabelAndCondition(t *testing.T) {
 		"background false": {src: adminOnly, objects: with(sourcePolicies(), writtenBridge(t)), wantState: StateMigrated,
 			wantReason: ReasonBackgroundScan, wantLabel: policyAPI.MigrationLabelLossy, wantStatus: metav1.ConditionFalse,
 			wantCond: policyAPI.ReasonMigrationBackgroundScan},
-		"drifted": {src: lossySource(), objects: with(sourcePolicies(), writtenBridge(t)), wantState: StateDrifted,
-			wantReason: ReasonRuleNames, wantLabel: policyAPI.MigrationLabelDrifted, wantStatus: metav1.ConditionFalse,
-			wantCond: policyAPI.ReasonMigrationDrifted},
+		"lossy": {src: lossySource(), objects: with(sourcePolicies(), writtenBridge(t)), wantState: StateLossy,
+			wantReason: ReasonRuleNames, wantLabel: policyAPI.MigrationLabelLossy, wantStatus: metav1.ConditionFalse,
+			wantCond: policyAPI.ReasonMigrationLossy},
+		"lossy and background false": {src: source(func(p *kyvernov2.PolicyException) {
+			p.Spec.Background = ptr.To(false)
+			p.Spec.Match.Any[0].Operations = []kyvernov1.AdmissionOperation{kyvernov1.Create}
+		}), objects: sourcePolicies(), wantState: StateLossy, wantReason: ReasonOperations, wantLabel: policyAPI.MigrationLabelLossy,
+			wantStatus: metav1.ConditionFalse, wantCond: policyAPI.ReasonMigrationLossy},
+		"policy not found": {src: source(nil), wantState: StatePending, wantReason: ReasonPolicyNotFound,
+			wantLabel: policyAPI.MigrationLabelLossy, wantStatus: metav1.ConditionFalse, wantCond: policyAPI.ReasonMigrationLossy},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -255,40 +293,40 @@ func TestEvaluateLabelAndCondition(t *testing.T) {
 	}
 }
 
-// The ruleNames of the source cover the rule but not the policy's other rule: the bridge keeps only
-// the other policy, and the condition says what was removed.
-func TestEvaluateDriftNarrowsBridge(t *testing.T) {
+// A bridge follows its source: an edited source rewrites it, wider or narrower.
+func TestEvaluateBridgeFollowsSource(t *testing.T) {
 	// arrange
 	c := newClient(t, with(sourcePolicies(), writtenBridge(t))...)
+	wider := source(func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Namespaces = nil })
+	want, err := Translate(wider, clusterPolicies)
+	require.NoError(t, err)
 
 	// act
-	got, err := Evaluate(context.Background(), c, bridgeNamespace, lossySource())
+	got, err := Evaluate(context.Background(), c, bridgeNamespace, wider)
 
 	// assert
 	require.NoError(t, err)
-	assert.Equal(t, []string{hostPathPolicy}, got.Spec.Policies)
-	assert.Equal(t, writtenBridge(t).Spec.Targets, got.Spec.Targets)
-	assert.Contains(t, got.Condition.Message, "policy "+nonrootPolicy)
+	assert.Equal(t, StateMigrated, got.State)
+	assert.True(t, got.Write)
+	assert.Equal(t, want.Spec, got.Spec)
 }
 
-// A drifted bridge that is still covered keeps its spec, and the message of an earlier narrowing.
-func TestEvaluateDriftKeepsCoveredBridgeAndMessage(t *testing.T) {
+// The condition of a lossy bridge names every restriction it dropped.
+func TestEvaluateLossyMessageNamesDroppedRestrictions(t *testing.T) {
 	// arrange
-	bridge := writtenBridge(t)
-	bridge.Status.Conditions = []metav1.Condition{{Type: policyAPI.PolicyExceptionMigrated, Status: metav1.ConditionFalse,
-		Reason: policyAPI.ReasonMigrationDrifted, Message: "earlier narrowing"}}
-	c := newClient(t, bridge)
-	// Wider than before, and no policy exists to check ruleNames against.
-	src := source(func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Namespaces = nil })
+	src := source(func(p *kyvernov2.PolicyException) {
+		p.Spec.Match.Any[0].NamespaceSelector = &metav1.LabelSelector{}
+		p.Spec.Exceptions[0].RuleNames = []string{nonrootRule}
+	})
+	c := newClient(t, sourcePolicies()...)
 
 	// act
 	got, err := Evaluate(context.Background(), c, bridgeNamespace, src)
 
 	// assert
 	require.NoError(t, err)
-	assert.Equal(t, StateDrifted, got.State)
-	assert.Equal(t, bridge.Spec, got.Spec)
-	assert.Equal(t, "earlier narrowing", got.Condition.Message)
+	assert.Contains(t, got.Condition.Message, "namespaceSelector, ruleNames (whole policies are exempted)")
+	assert.Contains(t, got.Condition.Message, SourceKey(src))
 }
 
 // The policy is gone or replaced by a CEL policy and the source did not change: the spec stays, and
@@ -317,22 +355,6 @@ func TestEvaluateUncheckedBridgeKeepsSpecRefreshesLabel(t *testing.T) {
 			assert.Equal(t, policyAPI.ReasonMigrationBackgroundScan, got.Condition.Reason)
 		})
 	}
-}
-
-// An edited source whose policy is now only a CEL policy is narrowed from the bridge, never widened
-// to its translation.
-func TestEvaluateCELPolicyNeverWidensBridge(t *testing.T) {
-	// arrange
-	c := newClient(t, with(sourceCELPolicies(), writtenBridge(t))...)
-	wider := source(func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Namespaces = nil })
-
-	// act
-	got, err := Evaluate(context.Background(), c, bridgeNamespace, wider)
-
-	// assert
-	require.NoError(t, err)
-	assert.Equal(t, StateDrifted, got.State)
-	assert.Equal(t, writtenBridge(t).Spec, got.Spec)
 }
 
 // Skipped sources never claim a bridge name.

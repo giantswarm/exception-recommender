@@ -33,9 +33,6 @@ const (
 	StateLossy       = "lossy"
 	StateUnsupported = "unsupported"
 	StateCollision   = "collision"
-	// StateDrifted means the source changed after it was bridged and no longer translates exactly.
-	// The bridge is kept, narrowed to what the source still exempts.
-	StateDrifted = "drifted"
 	// StateSkipped means the source carries SkipLabel and is never bridged.
 	StateSkipped = "skipped"
 	// StateError means the source could not be evaluated, for example because a lookup failed. Only
@@ -44,7 +41,7 @@ const (
 )
 
 // States lists every state, so gauges can report zero for the ones not seen.
-var States = []string{StatePending, StateMigrated, StateLossy, StateUnsupported, StateCollision, StateDrifted, StateSkipped, StateError}
+var States = []string{StatePending, StateMigrated, StateLossy, StateUnsupported, StateCollision, StateSkipped, StateError}
 
 // BridgeName is the name of the Giant Swarm PolicyException that bridges src.
 func BridgeName(src client.Object) string {

@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Migration bridges (`--enable-migration-bridges`, Helm `migrationBridges.enabled`, default `true`): write a Giant Swarm PolicyException `<name>-migrated` per legacy `kyverno.io/v2` PolicyException, never exempting more than the source; removed with the source. Adds migration metrics and a PodMonitor. [docs/migration-bridges.md](docs/migration-bridges.md) has the Kyverno 1.20 upgrade check. [#319](https://github.com/giantswarm/exception-recommender/pull/319)
-  - Each bridge gets a `Migrated` condition and a `policy.giantswarm.io/migration` label (`exact`, `lossy`, `drifted`).
-  - A drifted source keeps its bridge only while it still covers it; otherwise the bridge is narrowed or deleted.
+- Migration bridges (`--enable-migration-bridges`, Helm `migrationBridges.enabled`, default `true`): write a Giant Swarm PolicyException `<name>-migrated` per legacy `kyverno.io/v2` PolicyException; it follows the source and is removed with it. Adds migration metrics and a PodMonitor. See [docs/migration-bridges.md](docs/migration-bridges.md). [#319](https://github.com/giantswarm/exception-recommender/pull/319)
+  - Restrictions a Giant Swarm PolicyException cannot express are dropped; such bridges are labelled `policy.giantswarm.io/migration: lossy`, and their `Migrated` condition lists what was dropped.
+  - No bridge when that would exempt a kind cluster-wide, or nothing usable is left (for example a subresource kind).
   - Sources with `spec.background: false` are bridged; those labelled `application.giantswarm.io/team` are skipped and lose any bridge.
   - security-bundle and the app collections keep ER itself off (`enabled: false`).
 - Skip migration bridges, with an Info log naming the missing CRDs, when the API server lacks `kyverno.io/v2` PolicyException, `kyverno.io/v1` ClusterPolicy or `policy.giantswarm.io/v1alpha1` PolicyException, instead of failing to start; ER checks every minute and restarts once they are served.

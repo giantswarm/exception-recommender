@@ -106,31 +106,12 @@ func TestReconcileSkipsKPOManagedSource(t *testing.T) {
 	assertNoBridge(t, c, "bridged a kyverno-policy-operator exception")
 }
 
-// A source edited so that it no longer translates exactly but still exempts everything its bridge
-// exempts keeps the bridge spec; the bridge is marked drifted.
-func TestReconcileKeepsCoveredBridgeWhenSourceDrifts(t *testing.T) {
-	// arrange
-	src := withSubresourceKind(exactSource())
-	c := newClient(t, nonrootPolicy(), src, writtenBridgeOf(t, exactSource()), legacyCRD())
-	before := requireBridge(t, c)
-
-	// act
-	err := reconcileSource(t, newReconciler(c, c))
-
-	// assert
-	require.NoError(t, err)
-	after := requireBridge(t, c)
-	assert.Equal(t, before.Spec, after.Spec, "bridge spec changed")
-	assert.Equal(t, policyAPI.MigrationLabelDrifted, after.Labels[policyAPI.MigrationLabel])
-	requireCondition(t, after, metav1.ConditionFalse, policyAPI.ReasonMigrationDrifted)
-}
-
-// A bridge must never exempt more than its source: when the source no longer covers anything the
-// bridge exempts, the bridge is deleted.
-func TestReconcileDeletesBridgeNoLongerCovered(t *testing.T) {
+// A source with nothing left to bridge, or whose bridge would exempt a kind cluster-wide, loses
+// the bridge written earlier.
+func TestReconcileDeletesBridgeWithoutTranslation(t *testing.T) {
 	for name, src := range map[string]*kyvernov2.PolicyException{
-		"lossy":       lossySource(),
 		"unsupported": unsupportedSource(),
+		"too wide":    tooWideSource(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			// arrange
@@ -142,52 +123,47 @@ func TestReconcileDeletesBridgeNoLongerCovered(t *testing.T) {
 
 			// assert
 			require.NoError(t, err)
-			assertNoBridge(t, c, "bridge kept although it exempts more than its source")
+			assertNoBridge(t, c, "bridge kept although the source no longer gets one")
 			assert.Equal(t, 1.0, removed(), "bridges_removed_total growth")
 		})
 	}
 }
 
-// Exact source -> bridge; source edited but still covering -> bridge kept, drifted; source turns
-// lossy -> bridge deleted.
+// The bridge follows its source: exact -> lossy -> exact again -> unsupported (deleted).
 func TestReconcileBridgeLifecycle(t *testing.T) {
 	ctx := context.Background()
 	src := exactSource()
 	c := newClient(t, nonrootPolicy(), src, legacyCRD())
 	r := newReconciler(c, c)
+	editSource := func(spec kyvernov2.PolicyExceptionSpec) {
+		t.Helper()
+		require.NoError(t, c.Get(ctx, sourceKey, src))
+		src.Spec = spec
+		require.NoError(t, c.Update(ctx, src))
+		require.NoError(t, reconcileSource(t, r))
+	}
 
-	// exact source: bridge written
+	// exact source: exact bridge
 	require.NoError(t, reconcileSource(t, r))
-	written := requireBridge(t, c)
-	assert.Equal(t, policyAPI.MigrationLabelExact, written.Labels[policyAPI.MigrationLabel])
-	requireCondition(t, written, metav1.ConditionTrue, policyAPI.ReasonMigrationExact)
+	bridge := requireBridge(t, c)
+	assert.Equal(t, policyAPI.MigrationLabelExact, bridge.Labels[policyAPI.MigrationLabel])
+	requireCondition(t, bridge, metav1.ConditionTrue, policyAPI.ReasonMigrationExact)
 
-	// source edited, still covering the bridge: spec kept, marked drifted
-	require.NoError(t, c.Get(ctx, sourceKey, src))
-	withSubresourceKind(src)
-	require.NoError(t, c.Update(ctx, src))
+	// source turns lossy: the bridge stays, marked lossy
+	editSource(lossySource().Spec)
+	bridge = requireBridge(t, c)
+	assert.Equal(t, policyAPI.MigrationLabelLossy, bridge.Labels[policyAPI.MigrationLabel])
+	requireCondition(t, bridge, metav1.ConditionFalse, policyAPI.ReasonMigrationLossy)
 
-	require.NoError(t, reconcileSource(t, r))
+	// source exact again: so is the bridge
+	editSource(exactSource().Spec)
+	bridge = requireBridge(t, c)
+	assert.Equal(t, policyAPI.MigrationLabelExact, bridge.Labels[policyAPI.MigrationLabel])
+	requireCondition(t, bridge, metav1.ConditionTrue, policyAPI.ReasonMigrationExact)
 
-	kept := requireBridge(t, c)
-	assert.Equal(t, written.Spec, kept.Spec)
-	assert.Equal(t, policyAPI.MigrationLabelDrifted, kept.Labels[policyAPI.MigrationLabel])
-	status, err := migration.Evaluate(ctx, c, testBridgeNamespace, src)
-	require.NoError(t, err)
-	assert.Equal(t, migration.StateDrifted, status.State)
-	assert.Equal(t, migration.ReasonKindFormat, status.Reason)
-
-	// source turns lossy: the bridge would exempt more, so it is deleted
-	require.NoError(t, c.Get(ctx, sourceKey, src))
-	src.Spec = lossySource().Spec
-	require.NoError(t, c.Update(ctx, src))
-
-	require.NoError(t, reconcileSource(t, r))
-
-	assertNoBridge(t, c, "bridge of a lossy source kept")
-	status, err = migration.Evaluate(ctx, c, testBridgeNamespace, src)
-	require.NoError(t, err)
-	assert.Equal(t, migration.StateLossy, status.State)
+	// source unsupported: the bridge is deleted
+	editSource(unsupportedSource().Spec)
+	assertNoBridge(t, c, "bridge of an unsupported source kept")
 }
 
 func TestReconcileWritesLabelConditionAndExactNames(t *testing.T) {
@@ -201,6 +177,8 @@ func TestReconcileWritesLabelConditionAndExactNames(t *testing.T) {
 			wantReason: policyAPI.ReasonMigrationExact},
 		"background false": {src: adminOnly(exactSource()), wantLabel: policyAPI.MigrationLabelLossy,
 			wantStatus: metav1.ConditionFalse, wantReason: policyAPI.ReasonMigrationBackgroundScan},
+		"lossy": {src: lossySource(), wantLabel: policyAPI.MigrationLabelLossy, wantStatus: metav1.ConditionFalse,
+			wantReason: policyAPI.ReasonMigrationLossy},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -325,8 +303,8 @@ func TestReconcileSkipsGiantSwarmOwnedSource(t *testing.T) {
 }
 
 // Only a ValidatingPolicy has the name, so ruleNames cannot be checked: a source naming some rules
-// gets no new bridge.
-func TestReconcileNoNewBridgeThroughCELPolicyWithPartialRuleNames(t *testing.T) {
+// gets a lossy bridge exempting the whole policy.
+func TestReconcileLossyBridgeThroughCELPolicyWithPartialRuleNames(t *testing.T) {
 	// arrange
 	c := newClient(t, &policiesv1.ValidatingPolicy{ObjectMeta: metav1.ObjectMeta{Name: testPolicyName}}, exactSource())
 
@@ -335,7 +313,9 @@ func TestReconcileNoNewBridgeThroughCELPolicyWithPartialRuleNames(t *testing.T) 
 
 	// assert
 	require.NoError(t, err)
-	assertNoBridge(t, c, "bridged partial ruleNames of a CEL-only policy")
+	bridge := requireBridge(t, c)
+	assert.Equal(t, policyAPI.MigrationLabelLossy, bridge.Labels[policyAPI.MigrationLabel])
+	requireCondition(t, bridge, metav1.ConditionFalse, policyAPI.ReasonMigrationLossy)
 }
 
 // The ClusterPolicy was replaced by a ValidatingPolicy of the same name after the source was
@@ -357,7 +337,8 @@ func TestReconcileKeepsBridgeWhenClusterPolicyReplacedByCELPolicy(t *testing.T) 
 	assert.Equal(t, policyAPI.MigrationLabelExact, after.Labels[policyAPI.MigrationLabel])
 }
 
-func TestReconcileWritesNothingWithoutAnyPolicy(t *testing.T) {
+// Without the policy, ruleNames cannot be checked: the bridge exempts the whole policy and is lossy.
+func TestReconcileWritesLossyBridgeWithoutAnyPolicy(t *testing.T) {
 	// arrange
 	src := exactSource()
 	c := newClient(t, src)
@@ -367,7 +348,9 @@ func TestReconcileWritesNothingWithoutAnyPolicy(t *testing.T) {
 
 	// assert
 	require.NoError(t, err)
-	assertNoBridge(t, c, "bridged a source whose policy does not exist")
+	bridge := requireBridge(t, c)
+	assert.Equal(t, policyAPI.MigrationLabelLossy, bridge.Labels[policyAPI.MigrationLabel])
+	requireCondition(t, bridge, metav1.ConditionFalse, policyAPI.ReasonMigrationLossy)
 	status, err := migration.Evaluate(context.Background(), c, testBridgeNamespace, src)
 	require.NoError(t, err)
 	assert.Equal(t, migration.StatePending, status.State)

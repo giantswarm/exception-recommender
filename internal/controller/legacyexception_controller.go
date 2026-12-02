@@ -76,7 +76,7 @@ func (r *LegacyExceptionReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		}
 		return ctrl.Result{}, r.setMigratedCondition(ctx, bridge, status.Condition)
 	case status.Delete:
-		// The source no longer exempts anything its bridge exempts, or is now owned by Giant Swarm.
+		// The source no longer gets a bridge, or is now owned by Giant Swarm.
 		logger.Info("deleting the bridge of a legacy PolicyException that no longer needs it",
 			"bridge", client.ObjectKeyFromObject(status.Bridge), "state", status.State, "reason", status.Reason)
 		return ctrl.Result{}, r.deleteBridge(ctx, status.Bridge)

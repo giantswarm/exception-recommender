@@ -3,7 +3,7 @@ module github.com/giantswarm/exception-recommender
 go 1.27.3
 
 require (
-	github.com/giantswarm/policy-api v0.1.22-0.20261201161937-d943fa6ada47
+	github.com/giantswarm/policy-api v0.1.22-0.20261202183229-182c20d01ed9
 	github.com/go-logr/logr v1.4.4
 	github.com/kyverno/api v0.0.1-alpha.3.0.20260723090831-fb2785727f98
 	// v1.20 drops the kyverno.io/v1 and v2 Go types the migration bridges read; stay on v1.19.
