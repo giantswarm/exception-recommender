@@ -239,6 +239,10 @@ func TestTranslateStates(t *testing.T) {
 			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = []string{"*"}, []string{"*"}
 			p.Spec.Match.Any[0].Selector = ciliumSelector()
 		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "a selector next to wildcard-only patterns is too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = []string{"cilium", "?*"}, []string{"**"}
+			p.Spec.Match.Any[0].Selector = ciliumSelector()
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
 		{name: "subjects that were the only limit are too wide", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = nil, nil
 			p.Spec.Match.Any[0].Subjects = []rbacv1.Subject{alice}

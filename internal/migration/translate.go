@@ -238,9 +238,12 @@ func unsupportedReason(src *kyvernov2.PolicyException) string {
 	return ""
 }
 
-// matchesAll reports whether patterns match every value: an empty list, or only "*".
+// matchesAll reports whether patterns match (nearly) every value: an empty list, or a pattern made
+// only of wildcards with at least one "*", such as "*", "**" or "?*".
 func matchesAll(patterns []string) bool {
-	return !slices.ContainsFunc(patterns, func(pattern string) bool { return pattern != "*" })
+	return len(patterns) == 0 || slices.ContainsFunc(patterns, func(pattern string) bool {
+		return strings.Contains(pattern, "*") && strings.Trim(pattern, "*?") == ""
+	})
 }
 
 // filterRestrictions returns what filter limits beyond kinds, names and namespaces, as reasons. A

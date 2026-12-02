@@ -57,7 +57,7 @@ such as `Pod/exec` (`kind_format`), no `match` (`no_match`), no `kinds` (`no_kin
 `namespaced_policy`), or a bridge name longer than 253 characters (`name_too_long`).
 
 No bridge either when a dropped restriction was the only limit of a target: a filter whose `names`
-and `namespaces` are empty or only `*`, and that was limited by, for example, a `selector` or `subjects`. Its bridge
+and `namespaces` are empty or include a wildcard-only pattern such as `*`, and that was limited by, for example, a `selector` or `subjects`. Its bridge
 would exempt every object of that kind in the cluster. Those sources are `lossy` with reason
 `too_wide`. A source that itself exempts a kind cluster-wide, with no other restriction, still gets
 its exact bridge.
