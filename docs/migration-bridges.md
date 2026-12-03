@@ -36,7 +36,7 @@ lists (Helm values of kyverno-policy-operator):
 ```yaml
 policyOperator:
   destinationNamespace: policy-exceptions,policy-exceptions-migrated
-  celOnlyNamespaces: policy-exceptions-migrated
+  celOnlyNamespaces: [policy-exceptions-migrated]
 ```
 
 `celOnlyNamespaces` makes kyverno-policy-operator write only the CEL exception for a bridge. The
