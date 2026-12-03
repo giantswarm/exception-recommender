@@ -153,6 +153,9 @@
             "type": "object",
             "additionalProperties": false,
             "properties": {
+                "createNamespace": {
+                    "type": "boolean"
+                },
                 "enabled": {
                     "type": "boolean"
                 },

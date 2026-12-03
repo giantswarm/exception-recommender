@@ -6,9 +6,10 @@ A Helm chart for exception-recommender, which bridges legacy Kyverno PolicyExcep
 
 ## Migration bridges
 
-`migrationBridges.namespace` (default `policy-exceptions`) must already exist and must be
-kyverno-policy-operator's destination namespace. The chart creates a Role and RoleBinding there but
-not the namespace itself.
+Bridges go to `migrationBridges.namespace` (default `policy-exceptions-migrated`). The chart creates
+the namespace (unless `migrationBridges.createNamespace` is `false`) and a Role and RoleBinding in
+it. Bridges have no effect until kyverno-policy-operator lists that namespace in
+`destinationNamespace` and `celOnlyNamespaces`.
 
 `monitoring.podMonitor.enabled` (default `true`) adds a PodMonitor for the metrics port, only when
 the cluster serves `monitoring.coreos.com/v1` PodMonitor.
@@ -62,5 +63,6 @@ the cluster serves `monitoring.coreos.com/v1` PodMonitor.
 | recommender.enableAutomatedExceptions | bool | `false` |  |
 | recommender.createNamespace | bool | `false` |  |
 | migrationBridges.enabled | bool | `true` |  |
-| migrationBridges.namespace | string | `"policy-exceptions"` |  |
+| migrationBridges.namespace | string | `"policy-exceptions-migrated"` |  |
+| migrationBridges.createNamespace | bool | `true` |  |
 | monitoring.podMonitor.enabled | bool | `true` |  |

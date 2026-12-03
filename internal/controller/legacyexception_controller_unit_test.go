@@ -195,7 +195,7 @@ func TestReconcileWritesLabelConditionAndExactNames(t *testing.T) {
 			condition := requireCondition(t, bridge, tc.wantStatus, tc.wantReason)
 			assert.Equal(t, bridge.Generation, condition.ObservedGeneration)
 			for _, target := range bridge.Spec.Targets {
-				assert.Equal(t, policyAPI.NameMatchExact, target.NameMatch, "target %s", target.Kind)
+				assert.Equal(t, policyAPI.TargetMatchExact, target.Match, "target %s", target.Kind)
 			}
 		})
 	}

@@ -98,8 +98,8 @@ func TestTranslateExact(t *testing.T) {
 	want := Translation{Spec: policyAPI.PolicyExceptionSpec{
 		Policies: []string{nonrootPolicy, hostPathPolicy},
 		Targets: []policyAPI.Target{
-			{Kind: "DaemonSet", Names: []string{ciliumNames}, Namespaces: []string{ciliumNamespace}, NameMatch: policyAPI.NameMatchExact},
-			{Kind: kindPod, Names: []string{ciliumNames}, Namespaces: []string{ciliumNamespace}, NameMatch: policyAPI.NameMatchExact},
+			{Kind: "DaemonSet", Names: []string{ciliumNames}, Namespaces: []string{ciliumNamespace}, Match: policyAPI.TargetMatchExact},
+			{Kind: kindPod, Names: []string{ciliumNames}, Namespaces: []string{ciliumNamespace}, Match: policyAPI.TargetMatchExact},
 		},
 	}}
 

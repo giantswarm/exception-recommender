@@ -157,7 +157,7 @@ func Translate(src *kyvernov2.PolicyException, lookup RuleLookup) (Translation, 
 			tooWide = true
 		}
 		for _, kind := range filter.Kinds {
-			spec.Targets = append(spec.Targets, policyAPI.Target{Kind: kind, Names: names, Namespaces: namespaces, NameMatch: policyAPI.NameMatchExact})
+			spec.Targets = append(spec.Targets, policyAPI.Target{Kind: kind, Names: names, Namespaces: namespaces, Match: policyAPI.TargetMatchExact})
 		}
 	}
 	if tooWide {

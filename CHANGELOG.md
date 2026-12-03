@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Migration bridges (`--enable-migration-bridges`, Helm `migrationBridges.enabled`, default `true`): write a Giant Swarm PolicyException `<name>-migrated` per legacy `kyverno.io/v2` PolicyException; it follows the source and is removed with it. Adds migration metrics and a PodMonitor. See [docs/migration-bridges.md](docs/migration-bridges.md). [#319](https://github.com/giantswarm/exception-recommender/pull/319)
+  - Bridges go to `policy-exceptions-migrated` (`--bridge-namespace`, Helm `migrationBridges.namespace`), created by the chart, and have no effect until kyverno-policy-operator lists it in `destinationNamespace` and `celOnlyNamespaces`. Targets set `match: Exact`.
   - Restrictions a Giant Swarm PolicyException cannot express are dropped; such bridges are labelled `policy.giantswarm.io/migration: lossy`, and their `Migrated` condition lists what was dropped.
   - No bridge when that would exempt a kind cluster-wide, or nothing usable is left (for example a subresource kind).
   - Sources with `spec.background: false` are bridged; those labelled `application.giantswarm.io/team` are skipped and lose any bridge.

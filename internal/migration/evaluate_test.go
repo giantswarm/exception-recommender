@@ -24,7 +24,7 @@ import (
 	"github.com/giantswarm/exception-recommender/internal/testsupport"
 )
 
-const bridgeNamespace = "policy-exceptions"
+const bridgeNamespace = DefaultBridgeNamespace
 
 func testScheme(t *testing.T) *runtime.Scheme {
 	t.Helper()

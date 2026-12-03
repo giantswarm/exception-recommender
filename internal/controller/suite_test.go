@@ -64,7 +64,7 @@ var targetWorkloads = []string{"Deployment"}
 var policyManifestCache = make(map[string]policyAPI.PolicyManifest)
 var destinationNamespace = "default"
 var maxJitterPercent = 10
-var bridgeNamespace = "policy-exceptions"
+var bridgeNamespace = testBridgeNamespace
 
 func TestControllers(t *testing.T) {
 	RegisterFailHandler(Fail)

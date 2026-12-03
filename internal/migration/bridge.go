@@ -15,6 +15,10 @@ const (
 	ManagedByLabel         = "app.kubernetes.io/managed-by"
 	AnnotationMigratedFrom = "policy.giantswarm.io/migrated-from"
 	BridgeSuffix           = "-migrated"
+	// DefaultBridgeNamespace is where bridges are written unless --bridge-namespace says otherwise.
+	// kyverno-policy-operator ignores it until it lists the namespace in --destination-namespace and
+	// --cel-only-namespaces, so bridges are inert by default.
+	DefaultBridgeNamespace = "policy-exceptions-migrated"
 	// MaxNameLength is the longest object name the API server accepts (DNS subdomain).
 	MaxNameLength = 253
 	// LegacyCRDName is the CustomResourceDefinition of the sources.

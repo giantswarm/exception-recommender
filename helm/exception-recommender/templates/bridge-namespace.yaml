@@ -1,0 +1,10 @@
+{{- if and .Values.migrationBridges.enabled .Values.migrationBridges.createNamespace }}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Values.migrationBridges.namespace }}
+  annotations:
+    "helm.sh/resource-policy": keep
+  labels:
+    {{- include "labels.common" . | nindent 4 }}
+{{- end }}

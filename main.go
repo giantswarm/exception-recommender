@@ -45,6 +45,7 @@ import (
 	policyAPI "github.com/giantswarm/policy-api/api/v1alpha1"
 
 	"github.com/giantswarm/exception-recommender/internal/controller"
+	"github.com/giantswarm/exception-recommender/internal/migration"
 	//+kubebuilder:scaffold:imports
 )
 
@@ -125,9 +126,9 @@ func main() {
 	flag.BoolVar(&enableAutomatedExceptions, "enable-automated-exceptions", false,
 		"Create AutomatedExceptions from PolicyReport failures of policies whose PolicyManifest is in warming mode.")
 	flag.BoolVar(&enableMigrationBridges, "enable-migration-bridges", true,
-		"Write a Giant Swarm PolicyException for each legacy kyverno.io PolicyException that translates exactly. Disable where ER runs for another reason and bridging is not wanted.")
-	flag.StringVar(&bridgeNamespace, "bridge-namespace", "policy-exceptions",
-		"The namespace of the migration bridges. Must be kyverno-policy-operator's --destination-namespace.")
+		"Write a Giant Swarm PolicyException for each legacy kyverno.io PolicyException. Disable where ER runs for another reason and bridging is not wanted.")
+	flag.StringVar(&bridgeNamespace, "bridge-namespace", migration.DefaultBridgeNamespace,
+		"The namespace of the migration bridges. Bridges have no effect until kyverno-policy-operator lists it in --destination-namespace and --cel-only-namespaces.")
 	opts.BindFlags(flag.CommandLine)
 	flag.Parse()
 

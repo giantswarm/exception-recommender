@@ -3,5 +3,5 @@ recommender:
   # The functional tests exercise the PolicyReport to AutomatedException flow.
   enableAutomatedExceptions: true
 migrationBridges:
-  # Kind has no Kyverno CRDs and no policy-exceptions namespace at install time.
+  # Kind has no Kyverno CRDs at install time.
   enabled: false

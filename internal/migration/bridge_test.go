@@ -1,12 +1,31 @@
 package migration
 
 import (
+	"os"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"sigs.k8s.io/yaml"
 )
+
+// The chart and the binary must default to the same bridge namespace, the one kyverno-policy-operator
+// does not reconcile unless told to.
+func TestChartUsesDefaultBridgeNamespace(t *testing.T) {
+	data, err := os.ReadFile("../../helm/exception-recommender/values.yaml")
+	require.NoError(t, err)
+	var values struct {
+		MigrationBridges struct {
+			Namespace       string `json:"namespace"`
+			CreateNamespace bool   `json:"createNamespace"`
+		} `json:"migrationBridges"`
+	}
+	require.NoError(t, yaml.Unmarshal(data, &values))
+	assert.Equal(t, DefaultBridgeNamespace, values.MigrationBridges.Namespace)
+	assert.True(t, values.MigrationBridges.CreateNamespace)
+}
 
 func TestParseSourceKey(t *testing.T) {
 	cases := []struct {

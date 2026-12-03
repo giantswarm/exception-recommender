@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	testBridgeNamespace = "policy-exceptions"
+	testBridgeNamespace = migration.DefaultBridgeNamespace
 	// testPolicyName is the ClusterPolicy every source exempts; see nonrootPolicy.
 	testPolicyName          = "require-run-as-nonroot"
 	ruleRunAsNonRoot        = "run-as-non-root"

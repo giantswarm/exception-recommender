@@ -3,7 +3,7 @@ module github.com/giantswarm/exception-recommender
 go 1.27.3
 
 require (
-	github.com/giantswarm/policy-api v0.1.22-0.20261202183229-182c20d01ed9
+	github.com/giantswarm/policy-api v0.1.22-0.20261203160026-c9b146993c9c
 	github.com/go-logr/logr v1.4.4
 	github.com/kyverno/api v0.0.1-alpha.3.0.20260723090831-fb2785727f98
 	// v1.20 drops the kyverno.io/v1 and v2 Go types the migration bridges read; stay on v1.19.
@@ -19,6 +19,7 @@ require (
 	k8s.io/client-go v0.37.3
 	k8s.io/utils v0.0.0-20260626114624-be93311217bd
 	sigs.k8s.io/controller-runtime v0.25.3
+	sigs.k8s.io/yaml v1.6.0
 )
 
 require (
@@ -304,7 +305,6 @@ require (
 	sigs.k8s.io/randfill v1.0.0 // indirect
 	sigs.k8s.io/release-utils v0.12.4 // indirect
 	sigs.k8s.io/structured-merge-diff/v6 v6.4.2 // indirect
-	sigs.k8s.io/yaml v1.6.0 // indirect
 )
 
 replace github.com/go-jose/go-jose/v3 v3.0.1 => github.com/go-jose/go-jose/v3 v3.0.3

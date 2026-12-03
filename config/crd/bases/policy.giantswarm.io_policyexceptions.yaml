@@ -68,14 +68,14 @@ spec:
                   properties:
                     kind:
                       type: string
-                    nameMatch:
-                      default: Prefix
+                    match:
+                      default: Workload
                       description: |-
-                        NameMatch says how Names are matched: Prefix (default) or Exact. An empty value means
-                        Prefix. Only PolicyException uses it; PolicyManifest and AutomatedException ignore it.
+                        Match says what the target covers: Workload (default) or Exact. An empty value means
+                        Workload. Only PolicyException uses it; PolicyManifest and AutomatedException ignore it.
                       enum:
+                      - Workload
                       - Exact
-                      - Prefix
                       type: string
                     names:
                       items:

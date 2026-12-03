@@ -72,7 +72,7 @@ var _ = Describe("LegacyException controller", Ordered, func() {
 			g.Expect(bridge.Spec.Policies).To(Equal([]string{policyName}))
 			g.Expect(bridge.Spec.Targets).To(HaveLen(2))
 			for _, target := range bridge.Spec.Targets {
-				g.Expect(target.NameMatch).To(Equal(policyAPI.NameMatchExact))
+				g.Expect(target.Match).To(Equal(policyAPI.TargetMatchExact))
 			}
 			condition := meta.FindStatusCondition(bridge.Status.Conditions, policyAPI.PolicyExceptionMigrated)
 			g.Expect(condition).NotTo(BeNil())

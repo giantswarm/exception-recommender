@@ -10,14 +10,13 @@ For every `kyverno.io/v2` PolicyException that kyverno-policy-operator did not g
 exception-recommender writes a Giant Swarm PolicyException, the bridge:
 
 - name `<name>-migrated`, in `--bridge-namespace` (Helm `migrationBridges.namespace`, default
-  `policy-exceptions`). This namespace must already exist and must be kyverno-policy-operator's
-  destination namespace;
+  `policy-exceptions-migrated`, created by the chart);
 - label `app.kubernetes.io/managed-by: exception-recommender`;
 - annotation `policy.giantswarm.io/migrated-from: <namespace>/<name>`;
 - label `policy.giantswarm.io/migration`: `exact` or `lossy` (see below);
 - `policies` from `exceptions[].policyName`, one target per kind in `match`. Each kind is kept as
   written, group, version and wildcards included (`apps/v1/Deployment`, `v1/Pod`, `Deploy*`, `*`).
-  Every target sets `nameMatch: Exact`, so kyverno-policy-operator matches the names as written and
+  Every target sets `match: Exact`, so kyverno-policy-operator matches the names as written and
   only for that kind, without adding ReplicaSets, Jobs or Pods.
 
 exception-recommender never writes Kyverno resources and never changes the source. A gspolex counts
@@ -29,13 +28,32 @@ Sources labelled `application.giantswarm.io/team` (any value) belong to Giant Sw
 those shipped with the kyverno-app chart, which come with their own CEL equivalents. They are never
 bridged and report the state `skipped`; a bridge written before the label was added is deleted.
 
+## Turning bridges on
+
+Bridges only take effect once kyverno-policy-operator reads their namespace. Add it to both of its
+lists (Helm values of kyverno-policy-operator):
+
+```yaml
+policyOperator:
+  destinationNamespace: policy-exceptions,policy-exceptions-migrated
+  celOnlyNamespaces: policy-exceptions-migrated
+```
+
+`celOnlyNamespaces` makes kyverno-policy-operator write only the CEL exception for a bridge. The
+legacy source keeps covering ClusterPolicies exactly as before, so a bridge only changes what CEL
+policies see.
+
+Until then, exception-recommender still writes the bridges, their states and metrics, so they can be
+reviewed first. In that phase the state `migrated` means the bridge is written, not that it is in
+effect.
+
 ## Translation
 
 A Giant Swarm PolicyException can only say which policies, kinds, names and namespaces are exempt.
 Whatever else the source restricts is dropped, so the bridge can exempt **more** than its source.
-Such a bridge is `lossy`, and its condition message lists what was dropped. Everything a bridge
-exempts is exempt as soon as it is written: kyverno-policy-operator generates both a legacy and a
-CEL exception from it.
+Such a bridge is `lossy`, and its condition message lists what was dropped. The wider exemption
+only applies to CEL policies: kyverno-policy-operator writes only a CEL exception for a bridge, and
+ClusterPolicies keep using the legacy source.
 
 Dropped, bridge written and marked `lossy`:
 
@@ -105,16 +123,18 @@ ClusterPolicy when it was written.
 
 A bridge belongs to exception-recommender, which overwrites any edit to it. To take over:
 
-1. Write your own Giant Swarm PolicyException, under a name of your choice, for example from the
-   bridge's spec (narrowed where you can) and deployed the way you deploy the rest of your
-   resources.
+1. Write your own Giant Swarm PolicyException in `policy-exceptions`, under a name of your choice,
+   for example from the bridge's spec (narrowed where you can) and deployed the way you deploy the
+   rest of your resources. It gets both a legacy and a CEL exception. The bridge's targets set
+   `match: Exact`; keep it to exempt only the listed names and kinds, or remove it to get the
+   default `match: Workload`, which also covers the ReplicaSets, Jobs and Pods of a workload.
 2. Delete the legacy source. exception-recommender then deletes the bridge.
 
 In that order, the workload stays exempt throughout. Find the bridges that exempt more than their
 source with:
 
 ```sh
-kubectl get policyexceptions.policy.giantswarm.io -n policy-exceptions \
+kubectl get policyexceptions.policy.giantswarm.io -n policy-exceptions-migrated \
   -l app.kubernetes.io/managed-by=exception-recommender,policy.giantswarm.io/migration=lossy
 ```
 
@@ -123,10 +143,10 @@ When a same-name source in another namespace is waiting for the name, it takes i
 A bridge is kept while the legacy CRD is missing, being deleted or not serving `v2`, or while the
 API server cannot confirm the source is gone. Uninstalling exception-recommender, or setting
 `migrationBridges.enabled: false`, leaves the bridges in place; find them by label
-(`-n policy-exceptions` must match `--bridge-namespace` / `migrationBridges.namespace`):
+(`-n policy-exceptions-migrated` must match `--bridge-namespace` / `migrationBridges.namespace`):
 
 ```sh
-kubectl get policyexceptions.policy.giantswarm.io -n policy-exceptions \
+kubectl get policyexceptions.policy.giantswarm.io -n policy-exceptions-migrated \
   -l app.kubernetes.io/managed-by=exception-recommender \
   -o custom-columns='NAME:.metadata.name,FROM:.metadata.annotations.policy\.giantswarm\.io/migrated-from,MIGRATION:.metadata.labels.policy\.giantswarm\.io/migration'
 ```
@@ -148,5 +168,6 @@ Metrics, exported only while bridges run (the chart adds a PodMonitor when the c
   `delete_failed`, `status_failed`)
 - `exception_recommender_last_resync_timestamp_seconds`
 
-Whether the CEL exception kyverno-policy-operator wrote for a bridge already covers a CEL policy shows
-on the bridge in `status.unresolvedPolicies` and the `PoliciesResolved` condition.
+Once kyverno-policy-operator reads the bridge namespace, whether the CEL exception it wrote for a
+bridge already covers a CEL policy shows on the bridge in `status.unresolvedPolicies` and the
+`PoliciesResolved` condition.

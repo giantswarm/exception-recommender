@@ -292,8 +292,8 @@ github.com/fxamacker/cbor/v2 v2.9.1 h1:2rWm8B193Ll4VdjsJY28jxs70IdDsHRWgQYAI80+r
 github.com/fxamacker/cbor/v2 v2.9.1/go.mod h1:vM4b+DJCtHn+zz7h3FFp/hDAI9WNWCsZj23V5ytsSxQ=
 github.com/ghodss/yaml v1.0.1-0.20190212211648-25d852aebe32 h1:Mn26/9ZMNWSw9C9ERFA1PUxfmGpolnw2v0bKOREu5ew=
 github.com/ghodss/yaml v1.0.1-0.20190212211648-25d852aebe32/go.mod h1:GIjDIg/heH5DOkXY3YJ/wNhfHsQHoXGjl8G8amsYQ1I=
-github.com/giantswarm/policy-api v0.1.22-0.20261202183229-182c20d01ed9 h1:ZX3XLuts0NzORX3HDbxqJK7XCOaySdS4scuUbkpDb58=
-github.com/giantswarm/policy-api v0.1.22-0.20261202183229-182c20d01ed9/go.mod h1:vuF/RGo54ApHv9G4kbYFkOlqARZMULqyF5i/sRpYSL0=
+github.com/giantswarm/policy-api v0.1.22-0.20261203160026-c9b146993c9c h1:lAZp8tZ0ztEzw0CPiuNOKF3wpxliQcMBWxznaVsfqGQ=
+github.com/giantswarm/policy-api v0.1.22-0.20261203160026-c9b146993c9c/go.mod h1:vuF/RGo54ApHv9G4kbYFkOlqARZMULqyF5i/sRpYSL0=
 github.com/gkampitakis/ciinfo v0.3.2 h1:JcuOPk8ZU7nZQjdUhctuhQofk7BGHuIy0c9Ez8BNhXs=
 github.com/gkampitakis/ciinfo v0.3.2/go.mod h1:1NIwaOcFChN4fa/B0hEBdAb6npDlFL8Bwx4dfRLRqAo=
 github.com/gkampitakis/go-diff v1.3.2 h1:Qyn0J9XJSDTgnsgHRdz9Zp24RaJeKMUHg2+PDZZdC4M=
