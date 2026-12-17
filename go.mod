@@ -6,7 +6,7 @@ require (
 	github.com/giantswarm/policy-api v0.1.21
 	github.com/go-logr/logr v1.4.4
 	github.com/kyverno/kyverno v1.20.0
-	github.com/onsi/ginkgo/v2 v2.36.0
+	github.com/onsi/ginkgo/v2 v2.37.0
 	github.com/onsi/gomega v1.45.0
 	github.com/prometheus/client_golang v1.25.0
 	go.uber.org/zap v1.28.0
