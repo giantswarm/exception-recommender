@@ -102,9 +102,8 @@ spec:
                   type: object
                 type: array
                 x-kubernetes-validations:
-                - message: 'every target must list at least one namespace: a PolicyException
-                    cannot exempt a kind in every namespace'
-                  rule: self.all(t, size(t.namespaces) > 0)
+                - message: each target needs a namespace
+                  rule: self.all(t,size(t.namespaces)>0)
             required:
             - policies
             - targets
