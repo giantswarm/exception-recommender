@@ -268,6 +268,9 @@ func TestTranslateStates(t *testing.T) {
 		{name: "a wildcard-only namespace is too wide", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.Any[0].Namespaces = []string{ciliumNamespace, "*"}
 		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "a namespace pattern of only ? is too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Namespaces = []string{"??"}
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
 		{name: "only empty namespace names are too wide", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.Any[0].Namespaces = []string{""}
 		}, wantState: StateLossy, wantReason: ReasonTooWide},

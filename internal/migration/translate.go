@@ -151,9 +151,9 @@ func Translate(src *kyvernov2.PolicyException, lookup RuleLookup) (Translation, 
 		}
 		// Empty namespace names cannot name a namespace, and the gspolex CRD rejects them.
 		namespaces := slices.DeleteFunc(append([]string{}, filter.Namespaces...), func(ns string) bool { return ns == "" })
-		// A gspolex target must name its namespaces: one covering every namespace is rejected by
-		// the CRD, so such a source gets no bridge.
-		if matchesAll(namespaces) {
+		// A gspolex target must name its namespaces: the CRD rejects a target without namespaces
+		// or with a pattern made only of * and ?, so such a source gets no bridge.
+		if len(namespaces) == 0 || slices.ContainsFunc(namespaces, func(ns string) bool { return strings.Trim(ns, "*?") == "" }) {
 			tooWide = true
 		}
 		for _, kind := range filter.Kinds {
@@ -236,14 +236,6 @@ func unsupportedReason(src *kyvernov2.PolicyException) string {
 		}
 	}
 	return ""
-}
-
-// matchesAll reports whether patterns match (nearly) every value: an empty list, or a pattern made
-// only of wildcards with at least one "*", such as "*", "**" or "?*".
-func matchesAll(patterns []string) bool {
-	return len(patterns) == 0 || slices.ContainsFunc(patterns, func(pattern string) bool {
-		return strings.Contains(pattern, "*") && strings.Trim(pattern, "*?") == ""
-	})
 }
 
 // filterRestrictions returns what filter limits beyond kinds, names and namespaces, as reasons. A
