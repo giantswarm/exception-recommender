@@ -42,6 +42,7 @@ spec:
               topologyKey: kubernetes.io/hostname
             weight: 100
       serviceAccountName: {{ include "resource.default.name"  . }}
+      automountServiceAccountToken: true
       securityContext:
         {{- with .Values.podSecurityContext }}
           {{- . | toYaml | nindent 8 }}
