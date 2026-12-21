@@ -230,7 +230,7 @@ func TestTranslateStates(t *testing.T) {
 		{name: "operations are dropped", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.Any[0].Operations = []kyvernov1.AdmissionOperation{kyvernov1.Create}
 		}, wantState: StateLossy, wantReason: ReasonOperations},
-		// A target with no names and no namespaces exempts its kind cluster-wide.
+		// A target that covers every namespace is not allowed in a gspolex.
 		{name: "a selector that was the only limit is too wide", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = nil, nil
 			p.Spec.Match.Any[0].Selector = ciliumSelector()
@@ -259,9 +259,18 @@ func TestTranslateStates(t *testing.T) {
 			p.Spec.Match.Any[0].Names = nil
 			p.Spec.Match.Any[0].Selector = &metav1.LabelSelector{}
 		}, wantState: StateLossy, wantReason: ReasonSelector},
-		{name: "a source that already exempts a kind cluster-wide is exact", mutate: func(p *kyvernov2.PolicyException) {
+		{name: "a source that already exempts a kind cluster-wide is too wide", mutate: func(p *kyvernov2.PolicyException) {
 			p.Spec.Match.Any[0].Names, p.Spec.Match.Any[0].Namespaces = nil, nil
-		}},
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "names without namespaces are too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Namespaces = nil
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "a wildcard-only namespace is too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Namespaces = []string{ciliumNamespace, "*"}
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
+		{name: "only empty namespace names are too wide", mutate: func(p *kyvernov2.PolicyException) {
+			p.Spec.Match.Any[0].Namespaces = []string{""}
+		}, wantState: StateLossy, wantReason: ReasonTooWide},
 		{name: "no kinds", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Kinds = nil },
 			wantState: StateUnsupported, wantReason: ReasonNoKinds},
 		{name: "namespaced policy", mutate: func(p *kyvernov2.PolicyException) { p.Spec.Exceptions[0].PolicyName = "team/my-policy" },
@@ -395,7 +404,7 @@ func TestTranslateLookupError(t *testing.T) {
 func TestTranslateNilListsBecomeEmpty(t *testing.T) {
 	// arrange
 	src := source(func(p *kyvernov2.PolicyException) {
-		p.Spec.Match.Any = kyvernov1.ResourceFilters{{ResourceDescription: kyvernov1.ResourceDescription{Kinds: []string{kindPod}}}}
+		p.Spec.Match.Any = kyvernov1.ResourceFilters{{ResourceDescription: kyvernov1.ResourceDescription{Kinds: []string{kindPod}, Namespaces: []string{ciliumNamespace}}}}
 	})
 
 	// act
@@ -405,5 +414,4 @@ func TestTranslateNilListsBecomeEmpty(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got.Spec.Targets, 1)
 	assert.NotNil(t, got.Spec.Targets[0].Names)
-	assert.NotNil(t, got.Spec.Targets[0].Namespaces)
 }

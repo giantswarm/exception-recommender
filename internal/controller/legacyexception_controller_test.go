@@ -205,7 +205,7 @@ var _ = Describe("LegacyException controller", Ordered, func() {
 				Exceptions: []kyvernov2.Exception{{PolicyName: "envtest-late-policy", RuleNames: []string{"late"}}},
 			},
 		}
-		late.Spec.Match.Any = kyvernov1.ResourceFilters{{ResourceDescription: kyvernov1.ResourceDescription{Kinds: []string{kindDeployment}}}}
+		late.Spec.Match.Any = kyvernov1.ResourceFilters{{ResourceDescription: kyvernov1.ResourceDescription{Kinds: []string{kindDeployment}, Namespaces: []string{"default"}}}}
 		Expect(k8sClient.Create(context.Background(), late)).To(Succeed())
 		lateKey := types.NamespacedName{Namespace: bridgeNamespace, Name: "envtest-late-migrated"}
 		// Without the policy, ruleNames cannot be checked: the bridge exempts the whole policy.

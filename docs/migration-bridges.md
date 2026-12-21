@@ -74,11 +74,10 @@ such as `Pod/exec` (`kind_format`), no `match` (`no_match`), no `kinds` (`no_kin
 `exceptions` (`no_policies`), a namespaced Policy (`policyName: <namespace>/<name>`,
 `namespaced_policy`), or a bridge name longer than 253 characters (`name_too_long`).
 
-No bridge either when a dropped restriction was the only limit of a target: a filter whose `names`
-and `namespaces` are empty or include a wildcard-only pattern such as `*`, and that was limited by, for example, a `selector` or `subjects`. Its bridge
-would exempt every object of that kind in the cluster. Those sources are `lossy` with reason
-`too_wide`. A source that itself exempts a kind cluster-wide, with no other restriction, still gets
-its exact bridge.
+No bridge either when a filter covers every namespace: its `namespaces` are empty or include a
+wildcard-only pattern such as `*`. A Giant Swarm PolicyException must name the namespaces of every
+target, and its CRD rejects one that does not. Those sources are `lossy` with reason `too_wide`,
+whatever else limits them, such as `names`, a `selector` or `subjects`.
 
 ClusterPolicy rules, autogen rules included, are computed the way Kyverno's engine does, so a new
 ClusterPolicy is checked without waiting for Kyverno to fill in its status. `ruleNames` are the union

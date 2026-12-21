@@ -34,8 +34,8 @@ const (
 	ReasonPolicyNotFound    = "policy_not_found"
 	ReasonBridgeMissing     = "bridge_missing"
 	ReasonNameTaken         = "name_taken"
-	// ReasonTooWide marks a lossy source that gets no bridge: a dropped restriction was the only
-	// limit of a target, so the bridge would exempt every object of that kind in the cluster.
+	// ReasonTooWide marks a lossy source that gets no bridge: a target would cover every
+	// namespace, which a Giant Swarm PolicyException does not allow.
 	ReasonTooWide = "too_wide"
 	// ReasonBackgroundScan marks a migrated source with spec.background: false. Admission is the
 	// same; the bridge also applies in background scans, so policy reports may differ.
@@ -149,11 +149,11 @@ func Translate(src *kyvernov2.PolicyException, lookup RuleLookup) (Translation, 
 		if filter.Name != "" {
 			names = append(names, filter.Name)
 		}
-		namespaces := append([]string{}, filter.Namespaces...)
-		// Kinds, names and namespaces are all a target can limit. When they leave every object of a
-		// kind and the filter limited it some other way, the bridge would exempt that kind
-		// cluster-wide.
-		if matchesAll(names) && matchesAll(namespaces) && (len(restrictions) > 0 || src.Spec.Conditions != nil || slices.Contains(dropped, ReasonMatchAll)) {
+		// Empty namespace names cannot name a namespace, and the gspolex CRD rejects them.
+		namespaces := slices.DeleteFunc(append([]string{}, filter.Namespaces...), func(ns string) bool { return ns == "" })
+		// A gspolex target must name its namespaces: one covering every namespace is rejected by
+		// the CRD, so such a source gets no bridge.
+		if matchesAll(namespaces) {
 			tooWide = true
 		}
 		for _, kind := range filter.Kinds {

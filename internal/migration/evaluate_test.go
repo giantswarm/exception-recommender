@@ -297,7 +297,9 @@ func TestEvaluateLabelAndCondition(t *testing.T) {
 func TestEvaluateBridgeFollowsSource(t *testing.T) {
 	// arrange
 	c := newClient(t, with(sourcePolicies(), writtenBridge(t))...)
-	wider := source(func(p *kyvernov2.PolicyException) { p.Spec.Match.Any[0].Namespaces = nil })
+	wider := source(func(p *kyvernov2.PolicyException) {
+		p.Spec.Match.Any[0].Namespaces = append(p.Spec.Match.Any[0].Namespaces, "kube-system")
+	})
 	want, err := Translate(wider, clusterPolicies)
 	require.NoError(t, err)
 
