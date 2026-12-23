@@ -27,7 +27,7 @@ the cluster serves `monitoring.coreos.com/v1` PodMonitor.
 | image.registry | string | `"gsoci.azurecr.io"` |  |
 | image.name | string | `"giantswarm/exception-recommender"` |  |
 | image.pullPolicy | string | `"IfNotPresent"` |  |
-| crds.install | bool | `true` |  |
+| crds.install | bool | `false` |  |
 | crds.image.tag | string | `"1.36.4"` |  |
 | crds.resources.requests.cpu | string | `"100m"` |  |
 | crds.resources.requests.memory | string | `"256Mi"` |  |

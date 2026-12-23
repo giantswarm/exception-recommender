@@ -5,3 +5,6 @@ recommender:
 migrationBridges:
   # Kind has no Kyverno CRDs at install time.
   enabled: false
+crds:
+  # Kind has no policy-api-crds app, and the functional tests need the AutomatedException CRD.
+  install: true

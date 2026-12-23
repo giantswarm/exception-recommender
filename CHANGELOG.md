@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Chart: do not install CRDs by default (`crds.install: false`). The `policy-api-crds` app installs the AutomatedException CRD, and ER no longer uses `PolicyExceptionDraft`. The bundled AutomatedException CRD now matches policy-api v1.0.0 and is labelled for the `policy-api-crds` release, so that release can adopt it.
 - Require policy-api v1.0.0, whose PolicyException CRD needs a namespace on every target.
 - Bump `github.com/sigstore/cosign/v3` to v3.1.7, with otel v1.48.0 and rekor v1.6.6, for CVE-2026-154345, CVE-2026-128085/6 and CVE-2026-148944. `opa` stays on v1.20.2: newer releases need `gobwas/glob` v1, which Kyverno v1.19 does not build with.
 - Start the PolicyReport and PolicyManifest controllers only with `--enable-automated-exceptions` (Helm `recommender.enableAutomatedExceptions`, default `false`).

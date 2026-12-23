@@ -19,9 +19,10 @@ image:
   name: giantswarm/exception-recommender
   pullPolicy: IfNotPresent
 
-# We install CRDs through a Job with the helm specific crd folder.
+# The policy-api-crds app installs the AutomatedException CRD. Set to true to install the
+# chart's own copies (AutomatedException, PolicyExceptionDraft) through a Job instead.
 crds:
-  install: true
+  install: false
   image:
     tag: "1.36.4"
   resources:
