@@ -43,7 +43,6 @@ import (
 	policiesv1 "github.com/kyverno/api/api/policies.kyverno.io/v1"
 	kyvernov1 "github.com/kyverno/kyverno/api/kyverno/v1"
 	kyvernov2 "github.com/kyverno/kyverno/api/kyverno/v2"
-	wgpolicyk8s "github.com/kyverno/kyverno/api/policyreport/v1alpha2"
 
 	corev1 "k8s.io/api/core/v1"
 
@@ -59,11 +58,6 @@ var k8sClient client.Client
 var testEnv *envtest.Environment
 var ctx context.Context
 var cancel context.CancelFunc
-var targetCategories = []string{"Pod Security Standards (Restricted)"}
-var targetWorkloads = []string{"Deployment"}
-var policyManifestCache = make(map[string]policyAPI.PolicyManifest)
-var destinationNamespace = "default"
-var maxJitterPercent = 10
 var bridgeNamespace = testBridgeNamespace
 
 func TestControllers(t *testing.T) {
@@ -103,10 +97,6 @@ var _ = BeforeSuite(func() {
 	err = policyAPI.AddToScheme(scheme.Scheme)
 	Expect(err).NotTo(HaveOccurred())
 
-	// Add wgpolicyk8s scheme
-	err = wgpolicyk8s.Install(scheme.Scheme)
-	Expect(err).NotTo(HaveOccurred())
-
 	// Add Kyverno legacy, CEL policy and CRD schemes for the migration bridges
 	Expect(kyvernov1.Install(scheme.Scheme)).To(Succeed())
 	Expect(kyvernov2.Install(scheme.Scheme)).To(Succeed())
@@ -124,25 +114,6 @@ var _ = BeforeSuite(func() {
 		// No metrics listener, so the suite does not depend on port 8080 being free.
 		Metrics: server.Options{BindAddress: "0"},
 	})
-	Expect(err).NotTo(HaveOccurred())
-
-	err = (&PolicyManifestReconciler{
-		Client:              k8sManager.GetClient(),
-		Scheme:              k8sManager.GetScheme(),
-		PolicyManifestCache: policyManifestCache,
-		MaxJitterPercent:    maxJitterPercent,
-	}).SetupWithManager(k8sManager)
-	Expect(err).NotTo(HaveOccurred())
-
-	err = (&PolicyReportReconciler{
-		Client:               k8sManager.GetClient(),
-		Scheme:               k8sManager.GetScheme(),
-		DestinationNamespace: destinationNamespace,
-		TargetWorkloads:      targetWorkloads,
-		TargetCategories:     targetCategories,
-		PolicyManifestCache:  policyManifestCache,
-		MaxJitterPercent:     maxJitterPercent,
-	}).SetupWithManager(k8sManager)
 	Expect(err).NotTo(HaveOccurred())
 
 	Expect(k8sClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: bridgeNamespace}})).To(Succeed())

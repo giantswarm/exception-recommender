@@ -5,37 +5,6 @@ metadata:
   labels:
     {{- include "labels.common" . | nindent 4 }}
 rules:
-  - apiGroups:
-      - wgpolicyk8s.io
-    resources:
-      - policyreports
-    verbs:
-      - get
-      - list
-      - watch
-      - update
-      - patch
-  - apiGroups:
-      - policy.giantswarm.io
-    resources:
-      - policyexceptiondrafts
-      - automatedexceptions
-    verbs:
-      - create
-      - get
-      - list
-      - watch
-      - update
-      - patch
-      - delete
-  - apiGroups:
-      - policy.giantswarm.io
-    resources:
-      - policymanifests
-    verbs:
-      - get
-      - list
-      - watch
   {{- if .Values.migrationBridges.enabled }}
   # Read-only: exception-recommender never writes Kyverno resources.
   - apiGroups:

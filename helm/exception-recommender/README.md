@@ -51,16 +51,6 @@ the cluster serves `monitoring.coreos.com/v1` PodMonitor.
 | resources.limits.cpu | string | `"100m"` |  |
 | resources.limits.memory | string | `"220Mi"` |  |
 | recommender.destinationNamespace | string | `"policy-exceptions"` |  |
-| recommender.targetWorkloads[0] | string | `"Deployment"` |  |
-| recommender.targetWorkloads[1] | string | `"DaemonSet"` |  |
-| recommender.targetWorkloads[2] | string | `"StatefulSet"` |  |
-| recommender.targetWorkloads[3] | string | `"CronJob"` |  |
-| recommender.targetCategories[0] | string | `"Pod Security Standards (Baseline)"` |  |
-| recommender.targetCategories[1] | string | `"Pod Security Standards (Restricted)"` |  |
-| recommender.targetCategories[2] | string | `"Pod Security Standards"` |  |
-| recommender.excludeNamespaces[0] | string | `"kube-system"` |  |
-| recommender.excludeNamespaces[1] | string | `"giantswarm"` |  |
-| recommender.enableAutomatedExceptions | bool | `false` |  |
 | recommender.createNamespace | bool | `false` |  |
 | migrationBridges.enabled | bool | `true` |  |
 | migrationBridges.namespace | string | `"policy-exceptions-migrated"` |  |

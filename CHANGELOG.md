@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- Remove the PolicyReport to AutomatedException flow (`--enable-automated-exceptions`, off by default): nothing reads AutomatedExceptions since policy-meta-operator is not deployed. Removes the PolicyReport and PolicyManifest controllers, the `--destination-namespace`, `--target-workloads`, `--target-categories`, `--exclude-namespaces` and `--max-jitter-percent` flags, the Helm values `recommender.enableAutomatedExceptions`, `recommender.targetWorkloads`, `recommender.targetCategories` and `recommender.excludeNamespaces`, their RBAC and the bundled AutomatedException CRD.
+
 ### Added
 
 - Migration bridges (`--enable-migration-bridges`, Helm `migrationBridges.enabled`, default `true`): write a Giant Swarm PolicyException `<name>-migrated` per legacy `kyverno.io/v2` PolicyException; it follows the source and is removed with it. Adds migration metrics and a PodMonitor. See [docs/migration-bridges.md](docs/migration-bridges.md). [#319](https://github.com/giantswarm/exception-recommender/pull/319)

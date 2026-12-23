@@ -20,14 +20,12 @@ import (
 	"errors"
 	"flag"
 	"os"
-	"strings"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	policiesv1 "github.com/kyverno/api/api/policies.kyverno.io/v1"
 	kyvernov1 "github.com/kyverno/kyverno/api/kyverno/v1"
 	kyvernov2 "github.com/kyverno/kyverno/api/kyverno/v2"
-	kyverno "github.com/kyverno/kyverno/api/policyreport/v1alpha2"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -57,11 +55,6 @@ var (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 
-	err := kyverno.Install(scheme)
-	if err != nil {
-		setupLog.Error(err, "unable to register kyverno schema")
-	}
-
 	utilruntime.Must(policyAPI.AddToScheme(scheme))
 	utilruntime.Must(kyvernov1.Install(scheme))
 	utilruntime.Must(kyvernov2.Install(scheme))
@@ -74,18 +67,10 @@ func main() {
 	var metricsAddr string
 	var enableLeaderElection bool
 	var probeAddr string
-	var destinationNamespace string
-	var targetWorkloads []string
-	var targetCategories []string
-	var excludeNamespaces []string
-	var maxJitterPercent int
-	var enableAutomatedExceptions bool
 	var enableMigrationBridges bool
 	var bridgeNamespace string
-	policyManifestCache := make(map[string]policyAPI.PolicyManifest)
 
 	// Flags
-	flag.StringVar(&destinationNamespace, "destination-namespace", "", "The namespace where the PolicyExceptionDrafts will be created. Defaults to resource namespace.")
 	flag.StringVar(&metricsAddr, "metrics-bind-address", ":8080", "The address the metric endpoint binds to.")
 	flag.StringVar(&probeAddr, "health-probe-bind-address", ":8081", "The address the probe endpoint binds to.")
 	flag.BoolVar(&enableLeaderElection, "leader-elect", false,
@@ -94,37 +79,6 @@ func main() {
 	opts := zap.Options{
 		Development: false,
 	}
-	flag.Func("target-categories",
-		"A comma-separated list of Kyverno Policy Categories to be included in the Draft generation. For example: 'Pod Security Standards'",
-		func(input string) error {
-			items := strings.Split(input, ",")
-
-			targetCategories = append(targetCategories, items...)
-
-			return nil
-		})
-	flag.Func("target-workloads",
-		"A comma-separated list of workloads to be included in the Draft generation. For example: DaemonSet,Deployment",
-		func(input string) error {
-			items := strings.Split(input, ",")
-
-			targetWorkloads = append(targetWorkloads, items...)
-
-			return nil
-		})
-	flag.Func("exclude-namespaces",
-		"A comma-separated list of namespaces to be excluded from draft generation.",
-		func(input string) error {
-			items := strings.Split(input, ",")
-
-			excludeNamespaces = append(excludeNamespaces, items...)
-
-			return nil
-		})
-	flag.IntVar(&maxJitterPercent, "max-jitter-percent", 10,
-		"Spreads out re-queue interval of reports by +/- this amount to spread load.")
-	flag.BoolVar(&enableAutomatedExceptions, "enable-automated-exceptions", false,
-		"Create AutomatedExceptions from PolicyReport failures of policies whose PolicyManifest is in warming mode.")
 	flag.BoolVar(&enableMigrationBridges, "enable-migration-bridges", true,
 		"Write a Giant Swarm PolicyException for each legacy kyverno.io PolicyException. Disable where ER runs for another reason and bridging is not wanted.")
 	flag.StringVar(&bridgeNamespace, "bridge-namespace", migration.DefaultBridgeNamespace,
@@ -162,34 +116,6 @@ func main() {
 	if err != nil {
 		setupLog.Error(err, "unable to start manager")
 		os.Exit(1)
-	}
-
-	if enableAutomatedExceptions {
-		setupLog.Info("automated exceptions enabled, starting the PolicyReport and PolicyManifest controllers")
-		if err = (&controller.PolicyReportReconciler{
-			Client:               mgr.GetClient(),
-			Scheme:               mgr.GetScheme(),
-			TargetWorkloads:      targetWorkloads,
-			TargetCategories:     targetCategories,
-			DestinationNamespace: destinationNamespace,
-			ExcludeNamespaces:    excludeNamespaces,
-			PolicyManifestCache:  policyManifestCache,
-			MaxJitterPercent:     maxJitterPercent,
-		}).SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", "PolicyReport")
-			os.Exit(1)
-		}
-		if err = (&controller.PolicyManifestReconciler{
-			Client:              mgr.GetClient(),
-			Scheme:              mgr.GetScheme(),
-			PolicyManifestCache: policyManifestCache,
-			MaxJitterPercent:    maxJitterPercent,
-		}).SetupWithManager(mgr); err != nil {
-			setupLog.Error(err, "unable to create controller", "controller", "PolicyManifest")
-			os.Exit(1)
-		}
-	} else {
-		setupLog.Info("automated exceptions disabled, not starting the PolicyReport and PolicyManifest controllers")
 	}
 
 	switch {

@@ -68,23 +68,9 @@ resources:
     memory: 220Mi
 
 recommender:
-  # Install PolicyExceptionDrafts on the giantswarm namespace
+  # Namespace of the PolicyExceptionDrafts that older releases created; the cleanup hook deletes
+  # them on uninstall. createNamespace creates it.
   destinationNamespace: policy-exceptions
-  targetWorkloads:
-    - Deployment
-    - DaemonSet
-    - StatefulSet
-    - CronJob
-  targetCategories:
-    - Pod Security Standards (Baseline)
-    - Pod Security Standards (Restricted)
-    - Pod Security Standards
-  excludeNamespaces:
-    - kube-system
-    - giantswarm
-  # Create AutomatedExceptions from PolicyReports. Needs PolicyManifests in warming mode, which only
-  # policy-meta-operator produces; that operator is not in use.
-  enableAutomatedExceptions: false
   createNamespace: false
 
 # Migration bridges: one Giant Swarm PolicyException "<name>-migrated" per legacy kyverno.io/v2
