@@ -5,6 +5,8 @@ allowed length for a configmap if they are combined.
 {{ $currentScope := . }}
 {{- if .Values.crds.install }}
   {{- range $path, $_ := .Files.Glob "crd/**" }}
+    {{- /* The AutomatedException CRD is only needed with recommender.enableAutomatedExceptions. */}}
+    {{- if or $.Values.recommender.enableAutomatedExceptions (ne (base $path) "automatedexception.yaml") }}
     {{- with $currentScope }}
 ---
 apiVersion: v1
@@ -23,6 +25,7 @@ metadata:
 data:
   content: |
 {{ .Files.Get $path | indent 4 }}
+    {{- end }}
     {{- end }}
   {{- end }}
 {{- end }}

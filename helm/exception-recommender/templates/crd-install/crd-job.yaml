@@ -57,14 +57,17 @@ spec:
             - ALL
         volumeMounts:
 {{- range $path, $_ := .Files.Glob "crd/**" }}
+{{- if or $.Values.recommender.enableAutomatedExceptions (ne (base $path) "automatedexception.yaml") }}
         - name: {{ $path | base | trimSuffix ".yaml" }}
           mountPath: /data/{{ $path | base }}
           subPath: {{ $path | base }}
+{{- end }}
 {{- end }}
         resources: {{- toYaml .Values.crds.resources | nindent 10 }}
       volumes:
 {{ $currentScope := . }}
 {{- range $path, $_ := .Files.Glob "crd/**" }}
+{{- if or $.Values.recommender.enableAutomatedExceptions (ne (base $path) "automatedexception.yaml") }}
     {{- with $currentScope }}
       - name: {{ $path | base | trimSuffix ".yaml" }}
         configMap:
@@ -72,6 +75,7 @@ spec:
           items:
           - key: content
             path: {{ $path | base }}
+{{- end }}
 {{- end }}
 {{- end }}
       restartPolicy: Never

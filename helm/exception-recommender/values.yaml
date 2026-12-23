@@ -83,7 +83,8 @@ recommender:
     - kube-system
     - giantswarm
   # Create AutomatedExceptions from PolicyReports. Needs PolicyManifests in warming mode, which only
-  # policy-meta-operator produces; that operator is not in use.
+  # policy-meta-operator produces; that operator is not in use. Also gates the flow's RBAC and, with
+  # crds.install, the AutomatedException CRD.
   enableAutomatedExceptions: false
   createNamespace: false
 

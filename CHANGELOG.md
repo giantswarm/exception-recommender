@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Chart: `recommender.enableAutomatedExceptions` (default `false`) now also gates the PolicyReport, AutomatedException, PolicyExceptionDraft and PolicyManifest RBAC, and with `crds.install` the bundled AutomatedException CRD. With the flow off, ER gets no access to those resources and installs no AutomatedException CRD.
+
 ### Added
 
 - Migration bridges (`--enable-migration-bridges`, Helm `migrationBridges.enabled`, default `true`): write a Giant Swarm PolicyException `<name>-migrated` per legacy `kyverno.io/v2` PolicyException; it follows the source and is removed with it. Adds migration metrics and a PodMonitor. See [docs/migration-bridges.md](docs/migration-bridges.md). [#319](https://github.com/giantswarm/exception-recommender/pull/319)

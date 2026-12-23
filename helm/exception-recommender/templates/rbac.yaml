@@ -5,6 +5,8 @@ metadata:
   labels:
     {{- include "labels.common" . | nindent 4 }}
 rules:
+  {{- if .Values.recommender.enableAutomatedExceptions }}
+  # The PolicyReport to AutomatedException flow.
   - apiGroups:
       - wgpolicyk8s.io
     resources:
@@ -36,6 +38,7 @@ rules:
       - get
       - list
       - watch
+  {{- end }}
   {{- if .Values.migrationBridges.enabled }}
   # Read-only: exception-recommender never writes Kyverno resources.
   - apiGroups:
