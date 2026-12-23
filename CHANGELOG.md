@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-23
+
 ### Changed
 
 - Chart: `recommender.enableAutomatedExceptions` (default `false`) now also gates the PolicyReport, AutomatedException, PolicyExceptionDraft and PolicyManifest RBAC, and with `crds.install` the bundled AutomatedException CRD. With the flow off, ER gets no access to those resources and installs no AutomatedException CRD.
@@ -132,7 +134,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - First release of the Exception Recommender App.
 
-[Unreleased]: https://github.com/giantswarm/exception-recommender/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/giantswarm/exception-recommender/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/giantswarm/exception-recommender/compare/v0.3.0...v1.0.0
 [0.3.0]: https://github.com/giantswarm/exception-recommender/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/giantswarm/exception-recommender/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/giantswarm/exception-recommender/compare/v0.1.0...v0.1.1
