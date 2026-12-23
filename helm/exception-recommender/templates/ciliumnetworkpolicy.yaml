@@ -16,4 +16,11 @@ spec:
   ingress:
     - fromEntities:
         - kube-apiserver
+    # Metrics scraping by the monitoring stack (Prometheus or Alloy), which runs in the cluster.
+    - fromEntities:
+        - cluster
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
 {{- end }}

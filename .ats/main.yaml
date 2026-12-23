@@ -1,2 +1,3 @@
 test-executor: gotest
 skip-steps: [upgrade]
+app-tests-app-config-file: tests/ats/values.yaml

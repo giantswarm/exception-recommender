@@ -149,6 +149,36 @@
         "managementCluster": {
             "type": "string"
         },
+        "migrationBridges": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "createNamespace": {
+                    "type": "boolean"
+                },
+                "enabled": {
+                    "type": "boolean"
+                },
+                "namespace": {
+                    "type": "string"
+                }
+            }
+        },
+        "monitoring": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "podMonitor": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        }
+                    }
+                }
+            }
+        },
         "name": {
             "type": "string"
         },
@@ -196,6 +226,9 @@
                 },
                 "destinationNamespace": {
                     "type": "string"
+                },
+                "enableAutomatedExceptions": {
+                    "type": "boolean"
                 },
                 "excludeNamespaces": {
                     "type": "array",

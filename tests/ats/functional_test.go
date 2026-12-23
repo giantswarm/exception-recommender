@@ -132,10 +132,12 @@ var _ = Describe("exception-recommender", func() {
 			}, "2m", "5s").Should(Succeed())
 
 			Expect(automatedException.Spec.Policies).To(ContainElement(policyName))
+			// The CRD defaults match to Workload.
 			Expect(automatedException.Spec.Targets).To(ContainElement(policyAPI.Target{
 				Namespaces: []string{resourceNamespace},
 				Names:      []string{reportName},
 				Kind:       targetKind,
+				Match:      policyAPI.TargetMatchWorkload,
 			}))
 		})
 

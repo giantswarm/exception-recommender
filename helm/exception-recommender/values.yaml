@@ -19,9 +19,10 @@ image:
   name: giantswarm/exception-recommender
   pullPolicy: IfNotPresent
 
-# We install CRDs through a Job with the helm specific crd folder.
+# The policy-api-crds app installs the AutomatedException CRD. Set to true to install the
+# chart's own copies (AutomatedException, PolicyExceptionDraft) through a Job instead.
 crds:
-  install: true
+  install: false
   image:
     tag: "1.36.4"
   resources:
@@ -81,4 +82,25 @@ recommender:
   excludeNamespaces:
     - kube-system
     - giantswarm
+  # Create AutomatedExceptions from PolicyReports. Needs PolicyManifests in warming mode, which only
+  # policy-meta-operator produces; that operator is not in use.
+  enableAutomatedExceptions: false
   createNamespace: false
+
+# Migration bridges: one Giant Swarm PolicyException "<name>-migrated" per legacy kyverno.io/v2
+# PolicyException, so kyverno-policy-operator can write a policies.kyverno.io exception for it.
+# A migration aid for the Kyverno 1.20 upgrade. Bridges have no effect until kyverno-policy-operator
+# lists their namespace in destinationNamespace and celOnlyNamespaces. Set to false to run ER
+# without bridging.
+migrationBridges:
+  enabled: true
+  # Namespace for the bridges. The chart creates a Role and RoleBinding in it.
+  namespace: policy-exceptions-migrated
+  # Create the namespace. Set to false when it already exists.
+  createNamespace: true
+
+monitoring:
+  podMonitor:
+    # Scrape the metrics endpoint. Only rendered when the cluster serves monitoring.coreos.com/v1
+    # PodMonitor.
+    enabled: true

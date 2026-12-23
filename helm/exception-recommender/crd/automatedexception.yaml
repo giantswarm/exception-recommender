@@ -1,14 +1,16 @@
+---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
 metadata:
   annotations:
-    controller-gen.kubebuilder.io/version: v0.14.0
+    controller-gen.kubebuilder.io/version: v0.16.5
     helm.sh/resource-policy: keep
-    meta.helm.sh/release-name: policy-meta-operator
+    meta.helm.sh/release-name: policy-api-crds
     meta.helm.sh/release-namespace: policy-system
   name: automatedexceptions.policy.giantswarm.io
   labels:
-    app.kubernetes.io/managed-by: "Helm"
+    app.kubernetes.io/managed-by: Helm
+    application.giantswarm.io/team: shield
 spec:
   group: policy.giantswarm.io
   names:
@@ -20,7 +22,20 @@ spec:
     singular: automatedexception
   scope: Namespaced
   versions:
-    - name: v1alpha1
+    - additionalPrinterColumns:
+        - jsonPath: .spec.targets[].namespaces
+          name: Namespaces
+          type: string
+        - jsonPath: .spec.targets[].kind
+          name: Kind
+          type: string
+        - jsonPath: .spec.targets[].names
+          name: Names
+          type: string
+        - jsonPath: .spec.policies
+          name: Policies
+          type: string
+      name: v1alpha1
       schema:
         openAPIV3Schema:
           description: AutomatedException is the Schema for the automatedexceptions API
@@ -51,11 +66,23 @@ spec:
                     type: string
                   type: array
                 targets:
-                  description: Targes defines the list of target workloads where the exceptions will be applied
+                  description: |-
+                    Targes defines the list of target workloads where the exceptions will be applied.
+                    Every target lists at least one namespace, so a PolicyException never exempts a kind in
+                    every namespace.
                   items:
                     description: Target defines a resource to which a PolicyException applies
                     properties:
                       kind:
+                        type: string
+                      match:
+                        default: Workload
+                        description: |-
+                          Match says what the target covers: Workload (default) or Exact. An empty value means
+                          Workload. Only PolicyException uses it; PolicyManifest and AutomatedException ignore it.
+                        enum:
+                          - Workload
+                          - Exact
                         type: string
                       names:
                         items:
@@ -63,7 +90,12 @@ spec:
                         type: array
                         x-kubernetes-list-type: atomic
                       namespaces:
+                        description: |-
+                          Namespaces the target covers. Each one names a namespace or is a pattern with * and ?, and
+                          has at least one other character: a pattern of only wildcards, or an empty value, is
+                          rejected, since it would cover every namespace.
                         items:
+                          pattern: '[^*?]'
                           type: string
                         type: array
                         x-kubernetes-list-type: atomic
@@ -73,6 +105,9 @@ spec:
                       - namespaces
                     type: object
                   type: array
+                  x-kubernetes-validations:
+                    - message: each target needs a namespace
+                      rule: self.all(t,size(t.namespaces)>0)
               required:
                 - policies
                 - targets
