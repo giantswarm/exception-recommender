@@ -58,8 +58,9 @@ spec:
 Kyverno 1.20 removes the legacy `kyverno.io` PolicyException. While clusters move to CEL policies,
 exception-recommender bridges existing legacy exceptions by default. Turn it off with
 `--enable-migration-bridges=false` (Helm `migrationBridges.enabled`, default `true`) where ER runs
-for another reason and bridging is not wanted. security-bundle and the app collections keep ER itself
-off (`enabled: false`), so turning ER on for a cluster is what starts bridging its legacy exceptions.
+for another reason and bridging is not wanted. security-bundle enables ER, so clusters with it bridge
+their legacy exceptions; the bridges take effect once kyverno-policy-operator reads their namespace
+(see [Turning bridges on](docs/migration-bridges.md#turning-bridges-on)).
 
 Bridges need three CRDs: `kyverno.io/v2` PolicyException, `kyverno.io/v1` ClusterPolicy and
 `policy.giantswarm.io/v1alpha1` PolicyException. ER checks for them at startup. If any is missing, it
