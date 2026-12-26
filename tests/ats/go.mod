@@ -4,7 +4,7 @@ go 1.27.3
 
 require (
 	github.com/giantswarm/policy-api v1.0.0
-	github.com/onsi/ginkgo/v2 v2.40.3
+	github.com/onsi/ginkgo/v2 v2.40.4
 	github.com/onsi/gomega v1.47.5
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
