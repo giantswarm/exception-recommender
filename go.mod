@@ -3,7 +3,7 @@ module github.com/giantswarm/exception-recommender
 go 1.27.3
 
 require (
-	github.com/giantswarm/policy-api v1.0.0
+	github.com/giantswarm/policy-api v1.1.0
 	github.com/go-logr/logr v1.4.4
 	github.com/kyverno/api v0.0.1-alpha.6
 	github.com/kyverno/kyverno v1.19.2
